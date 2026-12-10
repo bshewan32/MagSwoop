@@ -4,14 +4,15 @@
  *
  * Call `endFrame()` once per rendered frame after gameplay consumed edge-triggered presses.
  */
-export type Action = 'flap' | 'boost' | 'swoop' | 'call' | 'switch' | 'bird1' | 'bird2' | 'bird3' | 'pause' | 'confirm' | 'back'
+export type Action = 'rest' | 'flap' | 'boost' | 'swoop' | 'call' | 'switch' | 'bird1' | 'bird2' | 'bird3' | 'pause' | 'confirm' | 'back'
 export type InputMethod = 'keyboard' | 'gamepad' | 'touch'
 
 const KEY_BINDINGS: Record<Action, string[]> = {
   flap: ['Space'],
   boost: ['ShiftLeft', 'ShiftRight'],
   swoop: ['KeyF', 'KeyJ'],
-  call: ['KeyE', 'KeyR'],
+  call: ['KeyE'],
+  rest: ['KeyR'],
   switch: ['KeyQ', 'Tab'],
   bird1: ['Digit1', 'Numpad1'],
   bird2: ['Digit2', 'Numpad2'],
@@ -23,7 +24,7 @@ const KEY_BINDINGS: Record<Action, string[]> = {
 }
 const MOVE_KEYS = { up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] }
 // Standard gamepad mapping: A=0, B=1, X=2, Y=3, LB=4, RB=5, LT=6, RT=7, Start=9, L3=10.
-const PAD_BINDINGS: Record<Action, number[]> = { flap: [0], boost: [5, 6, 10], swoop: [2, 7], call: [3], switch: [4], bird1: [], bird2: [], bird3: [], pause: [9], confirm: [0], back: [1] }
+const PAD_BINDINGS: Record<Action, number[]> = { rest: [1], flap: [0], boost: [5, 6, 10], swoop: [2, 7], call: [3], switch: [4], bird1: [], bird2: [], bird3: [], pause: [9], confirm: [0], back: [1] }
 
 export class Input {
   /** Steering intent in [-1, 1]: x = turn right, y = climb. */

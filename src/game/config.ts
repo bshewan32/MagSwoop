@@ -79,6 +79,17 @@ export const DEFAULT_CONFIG = {
     scooterSpeed: 8.2,
     fleeBoost: 1.9,
   },
+  patrol: {
+    seconds: 360,
+    cycleSeconds: 90,
+    calmSeconds: 55,
+    graceSeconds: 45,
+    eggLossCooldown: 25,
+    flightScale: 0.78,
+    comboWindow: 9,
+    nestShield: 8,
+  },
+  activities: { ringPoints: 150, trailPoints: 400, deliveryPoints: 500, suppliesPerDelivery: 3 },
   endless: {
     /** Seconds for the crowd to reach full late-season density; it keeps rising past that. */
     rampSeconds: 180,

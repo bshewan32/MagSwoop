@@ -8,7 +8,9 @@ export type Quality = 'low' | 'medium' | 'high'
 
 export type ScoreEntry = { name: string; score: number; seconds: number; at: number }
 export type SavedLocation = 'park' | 'beach'
-export type SavedMode = 'classic' | 'endless'
+export type SavedMode = 'patrol' | 'explore' | 'classic' | 'endless'
+export type Journal = { runs: number; seconds: number; scares: number; hits: number; rings: number; deliveries: number; calls: number; bestScore: number }
+export const emptyJournal = (): Journal => ({ runs: 0, seconds: 0, scares: 0, hits: 0, rings: 0, deliveries: 0, calls: 0, bestScore: 0 })
 
 export type SaveData = {
   version: 1
@@ -32,6 +34,7 @@ export type SaveData = {
   /** Last chosen location and mode (Season+ options fall back if not owned). */
   location: SavedLocation
   mode: SavedMode
+  journal: Journal
 }
 
 export const SAVE_KEY = 'magswoop.save'
@@ -54,8 +57,14 @@ export function defaultSave(): SaveData {
     leaderboard: [],
     skins: [null, null, null],
     location: 'park',
-    mode: 'classic',
+    mode: 'patrol',
+    journal: emptyJournal(),
   }
+}
+
+export function parseJournal(raw: unknown): Journal {
+  const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  return Object.fromEntries(Object.entries(emptyJournal()).map(([k]) => [k, typeof data[k] === 'number' && Number.isFinite(data[k]) ? Math.min(1e9, Math.max(0, data[k] as number)) : 0])) as Journal
 }
 
 const clamp01 = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback)
@@ -96,7 +105,8 @@ export function parseSave(raw: string | null): SaveData {
       return typeof v === 'string' && /^skin_[a-z]+$/.test(v) ? v : null
     }),
     location: data.location === 'beach' ? 'beach' : 'park',
-    mode: data.mode === 'endless' ? 'endless' : 'classic',
+    mode: ['classic', 'endless', 'patrol', 'explore'].includes(String(data.mode)) ? data.mode as SavedMode : 'patrol',
+    journal: parseJournal(data.journal),
   }
 }
 
@@ -118,6 +128,7 @@ export function mergeSave(local: SaveData, cloud: unknown): SaveData {
     locale: local.locale,
     tutorialDone: local.tutorialDone || remote.tutorialDone,
     leaderboard: board,
+    journal: Object.fromEntries(Object.keys(emptyJournal()).map(k => [k, Math.max(local.journal[k as keyof Journal], remote.journal[k as keyof Journal])])) as Journal,
   }
 }
 

@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import type { Quality } from './save'
 
@@ -28,6 +29,7 @@ export class Renderer {
   readonly gl: THREE.WebGLRenderer
   private composer?: EffectComposer
   private bloom?: UnrealBloomPass
+  private sanitize?: ShaderPass
   private preset: Preset
   private scene?: THREE.Scene
   private camera?: THREE.PerspectiveCamera
@@ -51,8 +53,7 @@ export class Renderer {
     this.preset = QUALITY_PRESETS[quality]
     this.gl.shadowMap.enabled = this.preset.shadows
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.preset.pixelRatio))
-    this.bloom?.dispose()
-    this.composer?.dispose()
+    this.disposeComposer()
     this.composer = undefined
     this.bloom = undefined
     this.resize()
@@ -64,13 +65,32 @@ export class Renderer {
     this.scene = scene
     this.camera = camera
     const size = this.gl.getSize(new THREE.Vector2())
+    this.disposeComposer()
     this.composer = new EffectComposer(this.gl)
     this.composer.addPass(new RenderPass(scene, camera))
-    this.bloom = new UnrealBloomPass(size, 0.45, 0.3, 1.6)
+    // Sanitize each source texel before a neighbour-reading pass can spread an invalid pixel.
+    this.sanitize = new ShaderPass({
+      uniforms: { tDiffuse: { value: null }, resolution: { value: new THREE.Vector2(1, 1) } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 resolution; varying vec2 vUv;
+        float finiteChannel(float x) { if (!(x >= 0.0 || x <= 0.0)) return 0.0; return clamp(x, 0.0, 12.0); }
+        void main() { vec2 p = (floor(vUv * resolution) + 0.5) / resolution;
+          vec4 c = texture2D(tDiffuse, p); gl_FragColor = vec4(finiteChannel(c.r), finiteChannel(c.g), finiteChannel(c.b), c.a); }`,
+    })
+    this.composer.addPass(this.sanitize)
+    this.bloom = new UnrealBloomPass(size, 0.2, 0.22, 2.0)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.composer.setSize(size.x, size.y)
     return this.composer
+  }
+
+  private disposeComposer(): void {
+    if (this.composer) for (const pass of this.composer.passes) pass.dispose()
+    this.composer?.dispose()
+    this.composer = undefined
+    this.bloom = undefined
+    this.sanitize = undefined
   }
 
   resize(): void {
@@ -92,7 +112,10 @@ export class Renderer {
       camera.updateProjectionMatrix()
     }
     const composer = this.ensureComposer(scene, camera)
-    if (composer) composer.render()
+    if (composer) {
+      this.sanitize?.uniforms.resolution.value.set(composer.readBuffer.width, composer.readBuffer.height)
+      composer.render()
+    }
     else this.gl.render(scene, camera)
   }
 }

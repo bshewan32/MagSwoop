@@ -14,6 +14,7 @@ export type ChaseTarget = { position: THREE.Vector3; yaw: number; pitch: number;
 export class ChaseCamera {
   readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.1, 700)
   private readonly look = new THREE.Vector3()
+  gentle = false
   private fov: number = C.fov
   private shake = 0
   private readonly tmp = new THREE.Vector3()
@@ -25,7 +26,7 @@ export class ChaseCamera {
 
   private desired(t: ChaseTarget, out: THREE.Vector3): THREE.Vector3 {
     const back = forwardOf(t.yaw, t.pitch * 0.55, this.tmp)
-    const dist = C.distance * (t.swooping ? 0.85 : 1)
+    const dist = C.distance * (this.gentle ? 1.15 : 1) * (t.swooping ? 0.92 : 1)
     out.copy(t.position).addScaledVector(back, -dist)
     out.y += C.height
     out.y = Math.max(out.y, 0.7)
@@ -48,7 +49,7 @@ export class ChaseCamera {
     this.tmp.y += 0.35
     this.look.lerp(this.tmp, Math.min(1, k * 1.8))
     this.camera.lookAt(this.look)
-    const kick = Math.max(0, t.speed - CONFIG.flight.cruiseSpeed) * 0.7 + (t.swooping ? 8 : 0)
+    const kick = (Math.max(0, t.speed - CONFIG.flight.cruiseSpeed) * 0.7 + (t.swooping ? 8 : 0)) * (this.gentle ? 0.35 : 1)
     this.setFov(C.fov + (reducedMotion ? kick * 0.3 : kick), frameSeconds)
     this.applyShake(frameSeconds, reducedMotion)
   }

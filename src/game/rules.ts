@@ -7,11 +7,19 @@ import type { PersonKind } from './park'
  */
 export type RunPhase = 'playing' | 'won' | 'lost'
 export type Outcome = 'scare' | 'hit'
-export type RunMode = 'classic' | 'endless'
+export type RunMode = 'patrol' | 'explore' | 'classic' | 'endless'
+export const isCasual = (mode: RunMode): boolean => mode === 'patrol' || mode === 'explore'
+export const isCalm = (s: RunState): boolean => s.mode === 'explore' || (s.mode === 'patrol' && s.elapsed % CONFIG.patrol.cycleSeconds < CONFIG.patrol.calmSeconds)
 
 export type RunState = {
   /** Classic: survive a 2:30 season. Endless (Season+): until the last egg is lost. */
   mode: RunMode
+  rings: number
+  supplies: number
+  deliveries: number
+  calls: number
+  distance: number
+  nestShield: number
   /** Gameplay tuning was changed during this run. */
   unranked: boolean
   phase: RunPhase
@@ -40,7 +48,8 @@ export type RunState = {
 
 export function createRun(mode: RunMode = 'classic', bonusEggs = 0): RunState {
   return {
-    mode, unranked: false, phase: 'playing', score: 0, eggs: CONFIG.run.eggs + bonusEggs, timeLeft: mode === 'endless' ? Infinity : CONFIG.run.seconds, elapsed: 0,
+    mode, unranked: isCasual(mode), phase: 'playing', score: 0, eggs: CONFIG.run.eggs + bonusEggs, timeLeft: mode === 'endless' || mode === 'explore' ? Infinity : mode === 'patrol' ? CONFIG.patrol.seconds : CONFIG.run.seconds, elapsed: 0,
+    rings: 0, supplies: 0, deliveries: 0, calls: 0, distance: 0, nestShield: 0,
     combo: 0, comboTimer: 0, bestCombo: 0, scares: 0, hits: 0, runners: 0, cyclists: 0, surfers: 0, scooters: 0, defended: 0, restocked: 0,
     carolTime: 0, carolCooldown: 0, eggBonus: 0,
   }
@@ -48,6 +57,7 @@ export function createRun(mode: RunMode = 'classic', bonusEggs = 0): RunState {
 
 /** Crowd pressure 0..: classic ramps 0→1 over the season, endless keeps climbing. */
 export function pressure(s: RunState): number {
+  if (isCasual(s.mode)) return isCalm(s) ? 0 : 0.6 + Math.min(0.4, s.elapsed / CONFIG.patrol.seconds * 0.4)
   if (s.mode === 'endless') return Math.min(CONFIG.endless.maxPressure, s.elapsed / CONFIG.endless.rampSeconds)
   return Math.min(1, s.elapsed / CONFIG.run.seconds)
 }
@@ -55,11 +65,12 @@ export function pressure(s: RunState): number {
 /** Advance timers. Surviving to the end of the clock with eggs left wins the season. */
 export function tick(s: RunState, dt: number): RunState {
   if (s.phase !== 'playing') return s
-  const timeLeft = s.mode === 'endless' ? Infinity : Math.max(0, s.timeLeft - dt)
+  const timeLeft = s.mode === 'endless' || s.mode === 'explore' ? Infinity : Math.max(0, s.timeLeft - dt)
   const comboTimer = Math.max(0, s.comboTimer - dt)
   const next: RunState = {
     ...s,
     timeLeft,
+    nestShield: Math.max(0, s.nestShield - dt),
     elapsed: s.elapsed + dt,
     comboTimer,
     combo: comboTimer > 0 ? s.combo : 0,
@@ -102,7 +113,7 @@ export function scorePerson(s: RunState, kind: PersonKind, outcome: Outcome, inN
       eggs: s.eggs + restock,
       restocked: s.restocked + restock,
       combo,
-      comboTimer: CONFIG.score.comboWindow,
+      comboTimer: isCasual(s.mode) ? CONFIG.patrol.comboWindow : CONFIG.score.comboWindow,
       bestCombo: Math.max(s.bestCombo, combo),
       scares: s.scares + (outcome === 'scare' ? 1 : 0),
       hits: s.hits + (outcome === 'hit' ? 1 : 0),
@@ -117,7 +128,7 @@ export function scorePerson(s: RunState, kind: PersonKind, outcome: Outcome, inN
 
 /** An intruder got past the nest unchallenged: lose an egg and the combo. */
 export function loseEgg(s: RunState): RunState {
-  if (s.phase !== 'playing' || s.eggs <= 0) return s
+  if (s.phase !== 'playing' || s.eggs <= 0 || s.mode === 'explore' || s.nestShield > 0) return s
   const eggs = s.eggs - 1
   return { ...s, eggs, combo: 0, comboTimer: 0, phase: eggs <= 0 ? 'lost' : 'playing' }
 }
@@ -125,11 +136,25 @@ export function loseEgg(s: RunState): RunState {
 /** Start the territorial carol if it is off cooldown. */
 export function carol(s: RunState): { state: RunState; ok: boolean } {
   if (s.phase !== 'playing' || s.carolCooldown > 0) return { state: s, ok: false }
-  return { ok: true, state: { ...s, carolTime: CONFIG.carol.buffTime, carolCooldown: CONFIG.carol.cooldown } }
+  return { ok: true, state: { ...s, calls: s.calls + 1, nestShield: isCasual(s.mode) ? CONFIG.patrol.nestShield : 0, carolTime: CONFIG.carol.buffTime, carolCooldown: CONFIG.carol.cooldown } }
+}
+
+/** Casual activities never enter the legacy ranked boards. */
+export function awardActivity(s: RunState, kind: 'ring' | 'trail' | 'supply' | 'delivery'): RunState {
+  if (!isCasual(s.mode) || s.phase !== 'playing') return s
+  if (kind === 'ring') return { ...s, rings: s.rings + 1, score: s.score + CONFIG.activities.ringPoints }
+  if (kind === 'trail') return { ...s, score: s.score + CONFIG.activities.trailPoints }
+  if (kind === 'supply') return { ...s, supplies: s.supplies + 1 }
+  return { ...s, deliveries: s.deliveries + 1, eggs: s.eggs < CONFIG.run.eggs ? s.eggs + 1 : s.eggs, score: s.score + CONFIG.activities.deliveryPoints }
+}
+
+export function finishFlight(s: RunState): RunState {
+  return s.mode === 'explore' && s.phase === 'playing' ? { ...s, phase: 'won' } : s
 }
 
 /** 1 star for surviving the season, +1 for keeping every egg, +1 for a big score. */
 export function stars(s: RunState): number {
+  if (isCasual(s.mode)) return (s.phase === 'won' ? 1 : 0) + (s.rings >= 8 ? 1 : 0) + (s.deliveries >= 1 ? 1 : 0)
   if (s.mode === 'endless') return s.score >= CONFIG.score.starScore * 3 ? 3 : s.score >= CONFIG.score.starScore * 1.5 ? 2 : s.score >= CONFIG.score.starScore * 0.5 ? 1 : 0
   if (s.phase !== 'won') return 0
   return 1 + (s.eggs >= CONFIG.run.eggs ? 1 : 0) + (s.score >= CONFIG.score.starScore ? 1 : 0)

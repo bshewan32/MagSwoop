@@ -22,7 +22,7 @@ export type CheckoutReturn = { kind: 'success' | 'cancel'; sessionId: string | n
 const EMPTY: PlayerState = { owned: [], feathers: 0, bonusEggs: 0, membership: { active: false, status: 'none', renewsAt: null, cancelAtPeriodEnd: false }, monthlySkin: '' }
 
 /** Fields of the local save that follow the player across devices. */
-const SYNCED: (keyof SaveData)[] = ['musicVolume', 'sfxVolume', 'callsVolume', 'muted', 'sensitivity', 'invertY', 'reducedMotion', 'tutorialDone', 'playerName', 'leaderboard', 'skins', 'location', 'mode']
+const SYNCED: (keyof SaveData)[] = ['musicVolume', 'sfxVolume', 'callsVolume', 'muted', 'sensitivity', 'invertY', 'reducedMotion', 'tutorialDone', 'playerName', 'leaderboard', 'skins', 'location', 'mode', 'journal']
 
 export function requestId(): string {
   return crypto.randomUUID().replace(/-/g, '')

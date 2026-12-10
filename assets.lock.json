@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "groups": {
+    "share": {
+      "name": "Game identity and sharing",
+      "order": 10
+    }
+  },
+  "bundles": {},
+  "assets": {
+    "assets/share/app-icon-raw.png": {
+      "path": "/manus-storage/public/game/sha256/eb9d94b181f642e31631a4125bb9646426e839f8491acea71ea3ad58fecda8b5.png",
+      "sha256": "sha256:eb9d94b181f642e31631a4125bb9646426e839f8491acea71ea3ad58fecda8b5",
+      "size": 3296149,
+      "assetType": "image",
+      "groupId": "share"
+    },
+    "assets/share/favicon.png": {
+      "path": "/manus-storage/public/game/sha256/ef02ab09e4f21384899d28087289647145206733ab937b12bce56a48e10fc43e.png",
+      "sha256": "sha256:ef02ab09e4f21384899d28087289647145206733ab937b12bce56a48e10fc43e",
+      "size": 82322,
+      "assetType": "image",
+      "groupId": "share"
+    },
+    "assets/share/og.png": {
+      "path": "/manus-storage/public/game/sha256/8d4266e1db6b48627de0f2d931cdb0284df030a2092fe10e251eb1e6a04fac57.png",
+      "sha256": "sha256:8d4266e1db6b48627de0f2d931cdb0284df030a2092fe10e251eb1e6a04fac57",
+      "size": 1081153,
+      "assetType": "image",
+      "groupId": "share"
+    }
+  }
+}

@@ -62,6 +62,8 @@ export class Bird {
   pitch = 0
   roll = 0
   speed = 0
+  /** Casual modes ease cruise/turn speed without changing the ranked arcade rules. */
+  flightScale = 1
   /** Extra vertical speed from flaps; decays quickly. */
   lift = 0
   stamina = 1
@@ -162,10 +164,10 @@ export class Bird {
     }
 
     const steer = this.mode === 'swoop' ? 0.35 : 1
-    const yawInput = -intent.turn * F.turnRate * v.agility * dt * steer - intent.lookX * steer
+    const yawInput = -intent.turn * F.turnRate * v.agility * dt * steer * (0.6 + this.flightScale * 0.4) - intent.lookX * steer
     this.yaw += yawInput
     this.yawRate = THREE.MathUtils.lerp(this.yawRate, yawInput / dt, 1 - Math.exp(-8 * dt))
-    const pitchInput = intent.climb * F.pitchRate * v.agility * dt * steer - intent.lookY * steer
+    const pitchInput = intent.climb * F.pitchRate * v.agility * dt * steer * (0.6 + this.flightScale * 0.4) - intent.lookY * steer
     this.pitch += pitchInput
     if (this.mode === 'fly' && Math.abs(intent.climb) < 0.1 && Math.abs(intent.lookY) < 1e-4) this.pitch -= this.pitch * 0.9 * dt
 
@@ -194,13 +196,14 @@ export class Bird {
     const boosting = intent.boost && !this.tired && this.mode === 'fly' && this.stamina > 0
     let targetSpeed = this.tired ? F.tiredSpeed : boosting ? F.boostSpeed : F.cruiseSpeed
     if (this.mode === 'swoop') targetSpeed = S.speed
+    else if (!boosting) targetSpeed *= this.flightScale
     targetSpeed *= v.speed
     const accel = this.mode === 'swoop' ? 30 : F.acceleration
     this.speed += (targetSpeed - this.speed) * (1 - Math.exp(-accel * dt / 4))
     // Diving trades height for speed, climbing bleeds it.
     this.speed = Math.max(F.tiredSpeed * 0.7, this.speed - Math.sin(this.pitch) * 6 * dt)
     if (boosting) this.spend(F.boostDrain * dt)
-    else if (this.mode === 'fly') this.stamina = Math.min(1, this.stamina + F.regenFlying * dt)
+    else if (this.mode === 'fly') this.stamina = Math.min(1, this.stamina + F.regenFlying * dt * (this.flightScale < 1 ? 1.5 : 1))
     this.updateTired(events)
 
     this.lift *= Math.exp(-2.5 * dt)
