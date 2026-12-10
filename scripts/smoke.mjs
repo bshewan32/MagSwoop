@@ -2,7 +2,7 @@
 // Serves dist/, boots the game in headless Chromium, flies, swoops, switches magpie, walks the
 // menus, fails on any console error, and writes screenshots to ./shots/.
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { chromium } from 'playwright'
 
 const port = 4300 + Math.floor(Math.random() * 500)
@@ -10,7 +10,8 @@ const url = `http://127.0.0.1:${port}/`
 const out = process.env.SHOTS_DIR ?? 'shots'
 mkdirSync(out, { recursive: true })
 
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], { stdio: 'ignore', detached: false })
+const assetConfig = 'scripts/manus-game-assets/vite.config.mjs'
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', ...(existsSync(assetConfig) ? ['--config', assetConfig] : []), '--port', String(port), '--strictPort', '--host', '127.0.0.1'], { stdio: 'ignore', detached: false })
 let browser
 const guard = setTimeout(() => fail('timed out'), 280_000)
 
@@ -36,6 +37,8 @@ async function waitForServer() {
 }
 
 async function openGame(context, errors) {
+  // Isolate guest-identity writes from the shared production DB; test the game, not purchases.
+  await context.route('**/api/trpc/game.shop.state**', route => route.fulfill({ json: { result: { data: { json: { owned: [], feathers: 0, bonusEggs: 0, membership: { active: false, status: 'none', renewsAt: null, cancelAtPeriodEnd: false }, monthlySkin: 'skin_aurora' } } } } }))
   const page = await context.newPage()
   page.on('console', m => m.type() === 'error' && errors.push(m.text()))
   page.on('pageerror', e => errors.push(String(e)))
@@ -70,6 +73,7 @@ try {
   await page.click('[data-action="play"]')
   await page.waitForSelector('[data-screen="hud"].is-active')
   const before = await state(page)
+  if (before.run.mode !== 'patrol' || before.run.timeLeft < 350) throw new Error('six-minute Sky Patrol is not the default')
   await page.keyboard.down('KeyD')
   await page.waitForTimeout(800)
   await page.keyboard.up('KeyD')
@@ -124,6 +128,42 @@ try {
   await page.waitForSelector('[data-screen="pause"].is-active')
   await page.waitForTimeout(300)
   if ((await state(page)).mode !== 'paused') throw new Error('leaving Settings with Escape resumed the run')
+  // New optional activities: fly through the real hoop/supply collectors and repair the nest.
+  await page.evaluate(() => {
+    const { game, input, ui } = window.__game
+    game.resume()
+    const b = game.bird
+    for (let i = 0; i < 8; i++) {
+      const point = game.activities.trail[game.activities.ringIndex]
+      b.pos.set(point.x, point.y, point.z); b.prev.copy(b.pos)
+      game.step(1 / 60)
+    }
+    if (game.run.rings < 8) throw new Error('trail hoops not collected')
+    const supplies = game.activities.markers().filter(m => m.kind === 'supply')
+    for (const point of supplies.slice(0, 3)) {
+      b.pos.set(point.x, point.y, point.z); b.prev.copy(b.pos)
+      game.step(1 / 60)
+    }
+    if (game.activities.carrying !== 3) throw new Error('three supplies not collected')
+    game.run = { ...game.run, eggs: 2 }
+    input.setTouchButton('rest', true)
+    input.setTouchButton('rest', false)
+    game.step(1 / 60)
+    for (let i = 0; i < 1800 && game.run.deliveries < 1; i++) game.step(1 / 60)
+    if (game.run.deliveries !== 1 || game.run.eggs !== 3) throw new Error('return-to-rest did not deliver supplies and repair an egg')
+    ui.show('hud')
+    input.setTouchButton('back', true); input.setTouchButton('back', false)
+    input.setTouchButton('confirm', true); input.setTouchButton('confirm', false)
+    input.method = 'gamepad'
+    ui.frame(1 / 60)
+    if (input.consume('back') || input.consume('confirm')) throw new Error('gameplay left stale controller menu actions')
+    const comboRun = { ...game.run, combo: 2, comboTimer: 9 }
+    ui.updateHud(comboRun, game.hud())
+    if (document.querySelector('.hud-combo-bar i').style.transform !== 'scaleX(1)') throw new Error('patrol combo meter is not bounded by its nine-second window')
+    ui.show('pause')
+    game.pause()
+  })
+  console.log('smoke: trail + three supplies + nest repair OK')
   // Results: run the season clock out through the real rules.
   await page.evaluate(() => {
     const { game } = window.__game
@@ -139,7 +179,38 @@ try {
   const done = await state(page)
   if (done.run.phase !== 'won') throw new Error(`expected a won season, got ${done.run.phase}`)
 
-  // Store screens (logged out: catalog visible, buying gated behind login).
+  // Field journal records the completed patrol and its new activity stats.
+  await page.evaluate(() => window.__game.ui.push('journal'))
+  await page.waitForSelector('[data-screen="journal"].is-active')
+  await page.screenshot({ path: `${out}/16-journal.png` })
+  const journal = await page.evaluate(() => window.__game.save.data.journal)
+  if (journal.runs !== 1 || journal.rings < 8 || journal.deliveries < 1) throw new Error(`bad journal ${JSON.stringify(journal)}`)
+
+  // Free Flight: no timer, no loss; R lets the controlled bird rest before launching again.
+  await page.evaluate(() => {
+    const { game, ui } = window.__game
+    game.start({ tutorial: false, mode: 'explore', location: 'park', bonusEggs: 0 })
+    ui.show('hud')
+  })
+  await page.keyboard.press('KeyR')
+  await page.waitForTimeout(500)
+  const rest = await page.evaluate(() => ({ state: window.__game.game.hud().activity.resting, mode: window.__game.game.bird.mode }))
+  if (!rest.state || !['return', 'perch'].includes(rest.mode)) throw new Error(`rest failed ${JSON.stringify(rest)}`)
+  await page.screenshot({ path: `${out}/17-rest.png` })
+  await page.keyboard.press('KeyR')
+  await page.waitForTimeout(250)
+  const free = await page.evaluate(() => ({ unlimited: window.__game.game.run.timeLeft === Infinity, mode: window.__game.game.bird.mode }))
+  if (!free.unlimited || free.mode !== 'fly') throw new Error('Free Flight did not launch with unlimited time')
+  await page.evaluate(() => {
+    const { game, ui } = window.__game
+    game.pause(); ui.show('pause')
+  })
+  await page.click('[data-screen="pause"] [data-action="finish-flight"]')
+  if (await page.evaluate(() => window.__game.ui.screen !== 'results')) throw new Error('Finish Flight left the old pause actions enabled')
+  await page.waitForSelector('[data-screen="results"].is-active', { timeout: 10000 })
+  console.log('smoke: journal, resting and untimed Free Flight OK')
+
+  // Store screens (logged out: catalog visible, guest buying needs no login).
   await page.evaluate(() => {
     const { game, ui } = window.__game
     game.toTitle()

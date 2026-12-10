@@ -392,6 +392,7 @@ export class Person {
 /** Spawns people on the routes, ramping up through the season, and removes them when gone. */
 export class Crowd {
   readonly people: Person[] = []
+  relaxed = false
   private timer = 0
   private random = rng(4242)
 
@@ -409,7 +410,7 @@ export class Crowd {
     this.random = rng(seed)
     this.timer = 1.5
     // A few people already out, none of them inside the nest zone yet.
-    for (let i = 0; i < 5; i += 1) this.spawn(0.12 + this.random() * 0.22)
+    for (let i = 0; i < (this.relaxed ? 3 : 5); i += 1) this.spawn(0.12 + this.random() * 0.22)
   }
 
   private spawn(fraction = 0): Person | null {
@@ -426,15 +427,15 @@ export class Crowd {
   /** `progress` 0..1 through the season drives the spawn rate and crowd size. */
   step(dt: number, progress: number): void {
     const P = CONFIG.people
-    const max = Math.round(THREE.MathUtils.lerp(P.max, P.maxLate, progress))
-    const every = THREE.MathUtils.lerp(P.spawnEvery, P.spawnEveryLate, progress)
+    const max = Math.round(this.relaxed ? THREE.MathUtils.lerp(3, 6, progress) : THREE.MathUtils.lerp(P.max, P.maxLate, progress))
+    const every = this.relaxed ? THREE.MathUtils.lerp(6.5, 4, progress) : THREE.MathUtils.lerp(P.spawnEvery, P.spawnEveryLate, progress)
     this.timer -= dt
     const travelling = this.people.filter(p => p.state === 'travel').length
     if (this.timer <= 0 && travelling < max) {
       this.spawn()
       this.timer = every * (0.7 + this.random() * 0.6)
     }
-    for (const p of this.people) p.step(dt)
+    for (const p of this.people) p.step(dt * (this.relaxed ? 0.8 : 1))
     for (let i = this.people.length - 1; i >= 0; i -= 1) {
       if (this.people[i].state === 'gone') {
         this.remove(this.people[i])

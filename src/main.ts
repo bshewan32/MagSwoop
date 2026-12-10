@@ -6,7 +6,8 @@ import { GameLoop } from './engine/loop'
 import { SAVE_KEY, SaveStore, mergeSave, type SaveData } from './engine/save'
 import type { Game } from './game/game'
 import { SKINS, skinById } from './game/magpies'
-import type { RunState } from './game/rules'
+import { isCasual, type RunState } from './game/rules'
+import { recordFlight } from './game/progression'
 import { Online, type BoardId } from './online/online'
 import { homeScreen } from './pwa/pwa'
 import { TouchControls } from './ui/touch'
@@ -39,7 +40,7 @@ async function boot(): Promise<void> {
     if (!game) return
     audio.unlock()
     const plus = online.seasonPlus
-    if (!plus && (save.data.mode !== 'classic' || save.data.location !== 'park')) {
+    if (!plus && (save.data.mode === 'endless' || save.data.location !== 'park')) {
       // Season+ content is chosen but not owned: send the player to the shop instead.
       ui.banner('setup.locked', 'bad')
       ui.push('shop')
@@ -51,7 +52,7 @@ async function boot(): Promise<void> {
     ui.wantsBonusEgg = false
     audio.startAmbience()
     game.start({ tutorial, mode, location: save.data.location, bonusEggs: bonus ? 1 : 0 })
-    ticket = !tutorial && online.signedIn ? online.beginRun(runBoard) : Promise.resolve(null)
+    ticket = !tutorial && !isCasual(mode) && online.signedIn ? online.beginRun(runBoard) : Promise.resolve(null)
     ui.show('hud')
     loop.resetAccumulator()
     input.lockPointer()
@@ -85,6 +86,7 @@ async function boot(): Promise<void> {
   const ui = new Ui(i18n, save, audio, input, {
     play: () => void startRun(!save.data.tutorialDone),
     restart: () => void startRun(false),
+    finishFlight: () => { game?.finishFlight(); input.unlockPointer() },
     resume,
     quit: () => {
       game?.toTitle()
@@ -158,11 +160,15 @@ async function boot(): Promise<void> {
     hint: hint => ui.hint(hint),
     tutorialDone: () => save.update({ tutorialDone: true }),
     end: run => {
+      save.update({ journal: recordFlight(save.data.journal, run) })
       input.unlockPointer()
-      window.setTimeout(() => {
+      const presentResults = () => {
+        if (game?.mode !== 'ended' || game.run !== run) return
         ui.showResults(run)
         void submitRun(run)
-      }, run.phase === 'won' || run.mode === 'endless' ? 1400 : 900)
+      }
+      if (run.mode === 'explore') presentResults()
+      else window.setTimeout(presentResults, run.phase === 'won' || run.mode === 'endless' ? 1400 : 900)
     },
   }, save.data.quality)
   game.reducedMotion = save.data.reducedMotion
@@ -219,7 +225,7 @@ async function boot(): Promise<void> {
         return
       }
       ui.checkoutReturned('waiting')
-      const status = ret.sessionId && online.signedIn ? await online.awaitOrder(ret.sessionId) : 'processing'
+      const status = ret.sessionId ? await online.awaitOrder(ret.sessionId) : 'processing'
       ui.checkoutReturned(status)
       applySkins()
     })

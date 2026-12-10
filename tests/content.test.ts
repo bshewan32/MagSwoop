@@ -117,7 +117,7 @@ describe('save: skins, setup and cloud merge', () => {
     expect(s.location).toBe('beach')
     expect(s.mode).toBe('endless')
     const bad = parseSave(JSON.stringify({ version: 1, location: 'moon', mode: 'hard' }))
-    expect([bad.location, bad.mode]).toEqual(['park', 'classic'])
+    expect([bad.location, bad.mode]).toEqual(['park', 'patrol'])
   })
 
   it('merges a cloud save: cloud settings win, scores union, tutorial stays done, quality stays local', () => {

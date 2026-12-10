@@ -3,6 +3,7 @@ import type { Audio, Spatial } from '../engine/audio'
 import type { Input } from '../engine/input'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
+import { Activities, type ActivityStatus } from './activities'
 import { Bird, angleDelta, type BirdEvent, type BirdMode, type SwoopTarget } from './bird'
 import { ChaseCamera } from './camera'
 import { CONFIG } from './config'
@@ -10,7 +11,7 @@ import { Effects } from './fx'
 import { VARIANTS, type Skin, type Variant } from './magpies'
 import { PARK, PERCHES, WHEELED, setLocation, type LocationId } from './park'
 import { Crowd, type Person } from './people'
-import { carol, createRun, loseEgg, pressure, scorePerson, tick, type Outcome, type RunMode, type RunState } from './rules'
+import { awardActivity, carol, createRun, finishFlight, isCasual, isCalm, loseEgg, pressure, scorePerson, tick, type Outcome, type RunMode, type RunState } from './rules'
 import { tuning } from './tuning'
 import { World } from './world'
 
@@ -40,6 +41,8 @@ export type HudStatus = {
   lock: (Point & { locked: boolean }) | null
   carolActive: boolean
   carolReady: number
+  activity: ActivityStatus
+  radar: { bird: { x: number; z: number; yaw: number }; nest: { x: number; z: number }; people: { x: number; z: number; threat: boolean }[]; markers: { x: number; z: number; kind: 'ring' | 'supply' | 'nest' }[] }
 }
 
 const SHOUTS = 12
@@ -54,6 +57,11 @@ export class Game {
   private readonly quality: Quality
   readonly cam = new ChaseCamera()
   readonly fx = new Effects()
+  readonly activities = new Activities()
+  private resting = false
+  private lastEggLoss = -999
+  private nestEntries = new Map<number, number>()
+  private calmPhase = true
   readonly flock: Bird[]
   readonly crowd: Crowd
   active = 0
@@ -80,7 +88,7 @@ export class Game {
     for (const b of this.flock) this.world.scene.add(b.model.root)
     this.crowd = new Crowd(this.world.scene)
     this.crowd.reset(0)
-    this.world.scene.add(this.fx.mesh)
+    this.world.scene.add(this.fx.mesh, this.activities.root)
   }
 
   get location(): LocationId {
@@ -98,7 +106,7 @@ export class Game {
     }
     this.world = world
     for (const b of this.flock) world.scene.add(b.model.root)
-    world.scene.add(this.fx.mesh)
+    world.scene.add(this.fx.mesh, this.activities.root)
     this.crowd.setScene(world.scene)
     this.crowd.reset(this.seed++)
     for (const b of this.flock) b.land()
@@ -117,9 +125,17 @@ export class Game {
     const tutorial = opts.tutorial
     tuning.activate('run')
     this.setLocation(opts.location)
-    this.run = { ...createRun(opts.mode, opts.bonusEggs), unranked: tuning.unranked }
+    this.run = { ...createRun(opts.mode, opts.bonusEggs), unranked: tuning.unranked || isCasual(opts.mode) }
+    this.resting = false
+    this.lastEggLoss = -999
+    this.nestEntries.clear()
+    this.calmPhase = true
+    this.crowd.relaxed = isCasual(opts.mode)
+    this.cam.gentle = isCasual(opts.mode)
+    this.activities.reset(opts.location, isCasual(opts.mode))
     for (const b of this.flock) {
       b.land()
+      b.flightScale = isCasual(opts.mode) ? CONFIG.patrol.flightScale : 1
       b.stamina = 1
       b.tired = false
     }
@@ -130,6 +146,7 @@ export class Game {
     this.fx.clear()
     this.cam.reset(this.chaseTarget())
     this.mode = 'playing'
+    if (!tutorial && isCasual(opts.mode)) this.hooks.banner(opts.mode === 'explore' ? 'banner.freeFlight' : 'banner.patrol', 'good')
     this.tiredHintShown = false
     this.tutorial = tutorial ? 0 : -1
     this.tutorialTimer = 0
@@ -137,6 +154,13 @@ export class Game {
     this.input.endFrame()
     this.input.takeLook()
     this.audio.song(this.bird.variant.voice, 'carol', { gain: 0.9 })
+  }
+
+  /** End an untimed flight explicitly; regular games still end through their rules. */
+  finishFlight(): void {
+    if (this.run.mode !== 'explore' || (this.mode !== 'playing' && this.mode !== 'paused')) return
+    this.run = finishFlight(this.run)
+    this.finish()
   }
 
   pause(): void {
@@ -152,6 +176,8 @@ export class Game {
 
   toTitle(): void {
     this.mode = 'title'
+    this.activities.root.visible = false
+    this.crowd.relaxed = false
     for (const b of this.flock) b.land()
     this.active = 0
     this.crowd.reset(0)
@@ -174,6 +200,7 @@ export class Game {
     const old = this.bird
     old.release()
     this.active = index
+    this.resting = false
     const next = this.bird
     next.takeOff()
     this.switchCooldown = 0.35
@@ -205,19 +232,39 @@ export class Game {
     if (input.consume('bird3')) pick = 2
     if (pick >= 0) this.switchTo(pick)
     if (input.consume('call')) this.carol()
+    if (input.consume('rest')) {
+      this.resting = !this.resting
+      if (this.resting) this.bird.release()
+      else this.bird.takeOff()
+      this.hooks.banner(this.resting ? 'banner.rest' : 'banner.launch', 'good')
+    }
 
     const bird = this.bird
-    const events = bird.stepControlled(dt, {
-      turn: input.move.x, climb: input.move.y, lookX: look.x, lookY: look.y,
-      boost: input.held('boost'), flap: input.consume('flap'), swoop,
-    }, this.world.obstacles, b => this.pickTarget(b))
-    for (const e of events) this.onBirdEvent(e)
+    const flap = input.consume('flap')
+    if (this.resting && (flap || swoop)) {
+      this.resting = false
+      bird.takeOff()
+    }
+    if (this.resting) bird.stepAI(dt)
+    else {
+      const events = bird.stepControlled(dt, {
+        turn: input.move.x, climb: input.move.y, lookX: look.x, lookY: look.y,
+        boost: input.held('boost'), flap, swoop,
+      }, this.world.obstacles, b => this.pickTarget(b))
+      for (const e of events) this.onBirdEvent(e)
+    }
+    this.run = { ...this.run, distance: this.run.distance + bird.prev.distanceTo(bird.pos) }
+    this.doActivities()
     for (const b of this.flock) if (b !== bird) b.stepAI(dt)
 
     this.crowd.step(dt, progress)
     this.interact()
     this.guardNest()
     this.run = tick(this.run, dt)
+    if (this.run.mode === 'patrol' && this.calmPhase !== isCalm(this.run)) {
+      this.calmPhase = isCalm(this.run)
+      this.hooks.banner(this.calmPhase ? 'banner.calm' : 'banner.busy', this.calmPhase ? 'good' : 'bad')
+    }
     this.switchCooldown = Math.max(0, this.switchCooldown - dt)
     this.alertCooldown = Math.max(0, this.alertCooldown - dt)
     this.edgeCooldown = Math.max(0, this.edgeCooldown - dt)
@@ -225,6 +272,24 @@ export class Game {
     this.ambientChatter(dt)
     this.updateTutorial(dt)
     if (this.run.phase !== 'playing') this.finish()
+  }
+
+  private doActivities(): void {
+    for (const event of this.activities.step(this.bird.prev, this.bird.pos)) {
+      this.run = awardActivity(this.run, event)
+      if (event === 'ring') {
+        this.audio.play('switch', { gain: 0.45, pitch: 1.3 })
+        this.hooks.popup(`+${CONFIG.activities.ringPoints}`, this.screen(this.bird.pos, { x: 0.5, y: 0.4 }), 'score')
+      } else if (event === 'supply') {
+        this.audio.play('flap', { gain: 0.4, pitch: 1.4 })
+        this.hooks.banner(this.activities.carrying >= CONFIG.activities.suppliesPerDelivery ? 'banner.returnSupplies' : 'banner.supply', 'good')
+      } else {
+        this.audio.play('egg', { gain: 0.7, pitch: 1.4 })
+        this.world.setEggs(this.run.eggs)
+        this.hooks.banner(event === 'delivery' ? 'banner.delivered' : 'banner.trail', 'good')
+        this.fx.burst(this.bird.pos, '#ffcf4a', 12, 2)
+      }
+    }
   }
 
   private carol(): void {
@@ -357,14 +422,18 @@ export class Game {
 
   private guardNest(): void {
     const R = CONFIG.run.nestRadius
+    const casual = isCasual(this.run.mode)
+    const aliveIds = new Set(this.crowd.people.filter(p => p.alive).map(p => p.id))
+    for (const id of this.nestEntries.keys()) if (!aliveIds.has(id)) this.nestEntries.delete(id)
     let alert = false
     for (const p of this.crowd.people) {
       if (!p.alive) continue
       const inside = Math.hypot(p.pos.x - PARK.nest.x, p.pos.z - PARK.nest.z) < R
       if (inside && !p.inNest) {
         p.inNest = true
-        p.intruder = true
-        if (this.alertCooldown <= 0) {
+        this.nestEntries.set(p.id, this.run.elapsed)
+        p.intruder = !casual || (this.run.mode === 'patrol' && !isCalm(this.run) && this.run.elapsed >= CONFIG.patrol.graceSeconds && p.id % 3 === 0)
+        if (p.intruder && this.alertCooldown <= 0) {
           this.alertCooldown = 3
           this.audio.play('alert')
           this.hooks.banner('banner.intruder', 'bad')
@@ -375,14 +444,21 @@ export class Game {
         p.inNest = false
         if (p.intruder) {
           p.intruder = false
-          this.run = loseEgg(this.run)
-          this.world.setEggs(this.run.eggs)
-          this.audio.play('egg')
-          this.hooks.eggLost()
-          this.hooks.banner('banner.eggLost', 'bad')
+          const spent = this.run.elapsed - (this.nestEntries.get(p.id) ?? this.run.elapsed)
+          const allowed = !casual || (!isCalm(this.run) && spent >= 6 && this.run.elapsed - this.lastEggLoss >= CONFIG.patrol.eggLossCooldown)
+          const before = this.run.eggs
+          if (allowed) this.run = loseEgg(this.run)
+          if (this.run.eggs < before) {
+            this.lastEggLoss = this.run.elapsed
+            this.world.setEggs(this.run.eggs)
+            this.audio.play('egg')
+            this.hooks.eggLost()
+            this.hooks.banner('banner.eggLost', 'bad')
+          }
         }
       }
-      if (p.intruder) alert = true
+      if (!inside) this.nestEntries.delete(p.id)
+      if (p.intruder && this.run.nestShield <= 0) alert = true
     }
     this.world.setNestAlert(alert ? 1 : 0)
   }
@@ -460,6 +536,8 @@ export class Game {
     else this.cam.follow({ position: b.model.root.position, yaw: b.yaw, pitch: b.pitch, speed: b.speed, swooping: b.mode === 'swoop' }, frameSeconds, this.reducedMotion)
     this.world.update(this.mode === 'title' ? this.world.nestPosition : b.model.root.position, frameSeconds)
     this.fx.update(frameSeconds)
+    this.activities.update(this.mode === 'paused' ? 0 : frameSeconds)
+    this.world.setDayProgress(isCasual(this.run.mode) && this.mode !== 'title' ? this.run.mode === 'patrol' ? this.run.elapsed / CONFIG.patrol.seconds : Math.min(1, this.run.elapsed / 900) : 0.25)
     const flying = this.mode === 'playing' && b.mode !== 'perch'
     this.audio.setFlight(flying ? (b.speed - 5) / 18 : 0, flying && b.mode === 'swoop')
     this.candidate = this.mode === 'playing' && b.mode === 'fly' && !b.tired ? this.pickTarget(b) : null
@@ -487,6 +565,8 @@ export class Game {
       if (ndc.z < 1 && Math.abs(ndc.x) < 1 && Math.abs(ndc.y) < 1) lock = { x: ((ndc.x + 1) / 2) * innerWidth, y: ((1 - ndc.y) / 2) * innerHeight, locked: b.mode === 'swoop' }
     }
     return {
+      activity: this.activities.status(b.pos, isCalm(this.run), this.resting),
+      radar: { bird: { x: b.pos.x, z: b.pos.z, yaw: b.yaw }, nest: { x: PARK.nest.x, z: PARK.nest.z }, people: this.crowd.people.filter(p => p.alive).map(p => ({ x: p.pos.x, z: p.pos.z, threat: p.intruder })), markers: this.activities.markers() },
       flock: this.flock.map((bird, i) => ({ variant: bird.variant, stamina: bird.stamina, tired: bird.tired, active: i === this.active, mode: bird.mode })),
       intruder,
       lock,

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 /**
  * The flock: three Australian magpies with different plumage and handling, plus a procedural
@@ -57,7 +58,8 @@ function speckle(x: number, y: number, z: number): number {
   return s - Math.floor(s)
 }
 
-const black = (x: number, y: number, z: number) => (speckle(x, y, z) > 0.75 ? SHEEN : INK)
+// Broad blue-black feather sheen instead of unrelated colours on adjacent triangles.
+const black = (x: number, y: number, z: number) => (y > 0.12 && Math.sin(x * 2.8 + z * 2.1) > -0.3 ? SHEEN : INK)
 
 const PIED: Plumage = {
   // White-backed: white from the nape all the way over the back and rump.
@@ -70,7 +72,7 @@ const PIED: Plumage = {
   wing: (t, c) => (t < 0.78 && c < 0.55 ? WHITE : INK),
   tail: t => (t < 0.6 ? WHITE : INK),
   beak: '#dfe3e8',
-  eye: '#9a2f17',
+  eye: '#b83b29',
 }
 
 const BLACK: Plumage = {
@@ -85,14 +87,15 @@ const BLACK: Plumage = {
   wing: (t, c) => (t < 0.42 && c < 0.32 ? WHITE : INK),
   tail: t => (t < 0.45 ? WHITE : INK),
   beak: '#d3d8de',
-  eye: '#8a2414',
+  eye: '#a63224',
 }
 
 const JUV_DARK = C('#4b443c')
 const JUV_MID = C('#7a7064')
 const JUV_LIGHT = C('#c2b9aa')
 const mottle = (x: number, y: number, z: number, light: number) => {
-  const n = speckle(x * 3.1, y * 2.7, z * 3.3)
+  // Juvenile smudges follow a coherent feather field. These identity colours still reskin exactly.
+  const n = 0.5 + Math.sin(x * 17 + z * 11) * Math.cos(y * 13 - z * 5) * 0.31 + Math.sin(z * 23 + x * 6) * 0.16
   if (n < light * 0.6) return JUV_LIGHT
   if (n < light) return JUV_MID
   return JUV_DARK
@@ -191,31 +194,36 @@ export function reskin(p: Plumage, skin: Skin): Plumage {
 /** Write a per-vertex colour attribute from a function of the vertex position. */
 function paint(geometry: THREE.BufferGeometry, fn: (x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
   const g = geometry.index ? geometry.toNonIndexed() : geometry
+  if (g !== geometry) geometry.dispose()
   const pos = g.attributes.position
   const colors = new Float32Array(pos.count * 3)
-  // Colour each triangle from its centroid so patches have crisp low-poly edges.
+  // Crisp plumage boundaries, but smooth normals and continuous shade within each feather.
   for (let i = 0; i < pos.count; i += 3) {
     const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3
     const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3
     const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3
     const c = fn(cx, cy, cz)
-    for (let k = 0; k < 3; k += 1) c.toArray(colors, (i + k) * 3)
+    for (let k = 0; k < 3; k += 1) {
+      const n = i + k
+      c.clone().multiplyScalar(0.97 + Math.sin(pos.getY(n) * 3 + pos.getZ(n) * 2) * 0.025).toArray(colors, n * 3)
+    }
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-  g.computeVertexNormals()
+  if (!g.attributes.normal) g.computeVertexNormals()
   return g
 }
 
 /** A tapered, slightly cambered wing panel: root at x = 0, extending to +x. */
 function panel(len: number, root: number, tip: number, sweep: number, fn: (t: number, c: number) => THREE.Color): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(1, 0.035, 1, 8, 1, 6)
+  const g = new THREE.BoxGeometry(1, 0.026, 1, 8, 1, 6)
   const pos = g.attributes.position
   for (let i = 0; i < pos.count; i += 1) {
     const t = pos.getX(i) + 0.5
     const c = pos.getZ(i) + 0.5
     const chord = root + (tip - root) * t
-    pos.setXYZ(i, t * len, pos.getY(i) * (1 - 0.5 * t) + Math.sin(c * Math.PI) * 0.025, -0.3 * chord + c * chord + sweep * t)
+    pos.setXYZ(i, t * len, pos.getY(i) * (1 - 0.5 * t) + Math.sin(c * Math.PI) * 0.027, -0.3 * chord + c * chord + sweep * t)
   }
+  g.computeVertexNormals()
   // Paint in panel space (t, c) recovered from the deformed coordinates.
   return paint(g, (x, _y, z) => {
     const t = Math.min(1, Math.max(0, x / len))
@@ -225,7 +233,41 @@ function panel(len: number, root: number, tip: number, sweep: number, fn: (t: nu
   })
 }
 
-const MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.42, metalness: 0.05 })
+/** A small cambered feather with a rounded, tapered tip, laid from a to b in the x/z plane. */
+function feather(a: THREE.Vector3, b: THREE.Vector3, width: number, fn: (x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
+  const length = a.distanceTo(b)
+  const shape = new THREE.Shape()
+  shape.moveTo(-width * 0.3, 0)
+  shape.lineTo(-width * 0.52, -length * 0.3)
+  shape.lineTo(-width * 0.43, -length * 0.8)
+  shape.lineTo(-width * 0.18, -length * 0.96)
+  shape.lineTo(0, -length)
+  shape.lineTo(width * 0.2, -length * 0.96)
+  shape.lineTo(width * 0.48, -length * 0.8)
+  shape.lineTo(width * 0.52, -length * 0.3)
+  shape.lineTo(width * 0.3, 0)
+  shape.closePath()
+  const g = new THREE.ShapeGeometry(shape)
+  g.rotateX(-Math.PI / 2)
+  const pos = g.attributes.position
+  for (let i = 0; i < pos.count; i += 1) {
+    const along = pos.getZ(i) / Math.max(0.001, length)
+    pos.setY(i, Math.sin(along * Math.PI) * 0.009 + (1 - Math.abs(pos.getX(i)) / width * 2) * 0.006)
+  }
+  g.computeVertexNormals()
+  g.rotateY(Math.atan2(b.x - a.x, b.z - a.z))
+  g.translate(a.x, a.y, a.z)
+  return paint(g, fn)
+}
+
+function combine(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  for (const p of parts) p.deleteAttribute('uv')
+  const g = mergeGeometries(parts, false)!
+  parts.forEach(p => p.dispose())
+  return g
+}
+
+const MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide })
 
 type Wing = { root: THREE.Group; outer: THREE.Group }
 
@@ -259,33 +301,72 @@ export class MagpieModel {
       m.castShadow = true
       return m
     }
-    const SX = 0.3
-    const SY = 0.28
-    const SZ = 0.6
-    const bodyGeo = new THREE.SphereGeometry(1, 16, 12)
+    const SX = 0.29
+    const SY = 0.29
+    const SZ = 0.62
+    const bodyGeo = new THREE.SphereGeometry(1, 20, 14)
+    const bp = bodyGeo.attributes.position
+    for (let i = 0; i < bp.count; i += 1) {
+      const z = bp.getZ(i)
+      const chest = 1 + Math.max(0, -z) * 0.1
+      bp.setXYZ(i, bp.getX(i) * chest, bp.getY(i) * (0.96 + Math.max(0, -z) * 0.06), z)
+    }
     bodyGeo.scale(SX, SY, SZ)
-    this.body.add(mesh(paint(bodyGeo, (x, y, z) => p.body(x / SX, y / SY, z / SZ))))
+    bodyGeo.computeVertexNormals()
+    const neckGeo = new THREE.SphereGeometry(0.18, 12, 9)
+    neckGeo.scale(1, 1.22, 1.08)
+    neckGeo.translate(0, 0.09, -0.43)
+    this.body.add(mesh(combine([
+      paint(bodyGeo, (x, y, z) => p.body(x / SX, y / SY, z / SZ)),
+      paint(neckGeo, (x, y, z) => p.body(x / SX, y / SY, z / SZ)),
+    ])))
 
     this.head.position.set(0, 0.13, -0.55)
     this.body.add(this.head)
-    const headGeo = new THREE.SphereGeometry(0.21, 12, 10)
-    headGeo.scale(0.95, 0.95, 1.08)
+    const headGeo = new THREE.SphereGeometry(0.215, 16, 12)
+    headGeo.scale(0.95, 1, 1.1)
     this.head.add(mesh(paint(headGeo, (x, y, z) => p.head(x / 0.2, y / 0.2, z / 0.22))))
-    const beakGeo = new THREE.ConeGeometry(0.07, 0.32, 7)
+    const beakGeo = new THREE.ConeGeometry(0.065, 0.34, 8)
+    beakGeo.scale(0.82, 1, 0.85)
     beakGeo.rotateX(-Math.PI / 2)
-    beakGeo.translate(0, -0.03, -0.32)
+    beakGeo.translate(0, -0.027, -0.33)
     const beakColor = C(p.beak)
-    this.head.add(mesh(paint(beakGeo, (_x, _y, z) => (z < -0.4 ? INK : beakColor))))
-    const eyeMat = new THREE.MeshStandardMaterial({ color: p.eye, roughness: 0.2, emissive: p.eye, emissiveIntensity: skin?.glow ?? 0.25 })
+    this.head.add(mesh(paint(beakGeo, (_x, _y, z) => (z < -0.44 ? INK : beakColor))))
+    const eyeMat = new THREE.MeshStandardMaterial({ color: p.eye, roughness: 0.72, emissive: p.eye, emissiveIntensity: skin?.glow ?? 0.16 })
+    const darkMat = new THREE.MeshStandardMaterial({ color: skin?.dark ?? '#11141a', roughness: 0.95 })
+    const darkParts: THREE.BufferGeometry[] = []
+    const irisParts: THREE.BufferGeometry[] = []
+    const catchlights: THREE.BufferGeometry[] = []
     for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 6), eyeMat)
-      eye.position.set(side * 0.15, 0.04, -0.1)
-      this.head.add(eye)
+      const rim = new THREE.SphereGeometry(0.047, 10, 7)
+      rim.scale(0.55, 1, 1.04)
+      rim.translate(side * 0.18, 0.045, -0.108)
+      darkParts.push(rim)
+      const iris = new THREE.SphereGeometry(0.035, 10, 7)
+      iris.scale(0.45, 1, 1)
+      iris.translate(side * 0.202, 0.045, -0.111)
+      irisParts.push(iris)
+      const pupil = new THREE.SphereGeometry(0.017, 8, 6)
+      pupil.scale(0.4, 1, 1)
+      pupil.translate(side * 0.217, 0.045, -0.118)
+      darkParts.push(pupil)
+      const shine = new THREE.SphereGeometry(0.0065, 5, 4)
+      shine.translate(side * 0.224, 0.054, -0.123)
+      catchlights.push(shine)
+      const nostril = new THREE.SphereGeometry(0.009, 5, 4)
+      nostril.scale(0.5, 0.6, 1)
+      nostril.translate(side * 0.036, -0.012, -0.26)
+      darkParts.push(nostril)
     }
+    const seam = new THREE.BoxGeometry(0.064, 0.003, 0.18)
+    seam.translate(0, -0.03, -0.29)
+    darkParts.push(seam)
+    this.head.add(mesh(combine(darkParts), darkMat), mesh(combine(irisParts), eyeMat),
+      mesh(combine(catchlights), new THREE.MeshStandardMaterial({ color: '#f5efe0', roughness: 0.85 })))
 
     if (skin?.crest) {
       // A swept-back crest of three feathers on the crown.
-      const crestMat = new THREE.MeshStandardMaterial({ color: skin.crest, flatShading: true, roughness: 0.4, emissive: skin.crest, emissiveIntensity: 0.15 })
+      const crestMat = new THREE.MeshStandardMaterial({ color: skin.crest, roughness: 0.88, emissive: skin.crest, emissiveIntensity: 0.15 })
       for (let i = 0; i < 3; i += 1) {
         const f = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.3 - i * 0.05, 4), crestMat)
         f.position.set((i - 1) * 0.05, 0.2, 0.02 + i * 0.03)
@@ -296,23 +377,34 @@ export class MagpieModel {
     }
     this.tail.position.set(0, 0.04, 0.5)
     this.body.add(this.tail)
-    const tailGeo = new THREE.BoxGeometry(1, 0.03, 1, 4, 1, 6)
-    const tp = tailGeo.attributes.position
-    for (let i = 0; i < tp.count; i += 1) {
-      const t = tp.getZ(i) + 0.5
-      const w = 0.17 + 0.17 * t
-      tp.setXYZ(i, tp.getX(i) * 2 * w, tp.getY(i), t * 0.46)
+    const tailParts: THREE.BufferGeometry[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const u = i - 2.5
+      const length = 0.6 - Math.abs(u) * 0.013
+      tailParts.push(feather(new THREE.Vector3(u * 0.033, 0.007 + i * 0.001, 0),
+        new THREE.Vector3(u * 0.063, 0.007, length), 0.077,
+        (x, _y, z) => p.tail(THREE.MathUtils.clamp(z / length, 0, 1), THREE.MathUtils.clamp(x / 0.21, -1, 1))))
     }
-    this.tail.add(mesh(paint(tailGeo, (x, _y, z) => p.tail(Math.min(1, z / 0.46), x / 0.34))))
+    this.tail.add(mesh(combine(tailParts)))
 
-    const legMat = new THREE.MeshStandardMaterial({ color: '#2a2a2e', roughness: 0.8 })
+    const legMat = new THREE.MeshStandardMaterial({ color: '#343b3c', roughness: 1 })
+    const legParts: THREE.BufferGeometry[] = []
     for (const side of [-1, 1]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.26, 5), legMat)
-      leg.position.set(side * 0.09, -0.36, 0.04)
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, 0.16), legMat)
-      foot.position.set(side * 0.09, -0.49, -0.02)
-      this.legs.add(leg, foot)
+      const leg = new THREE.CylinderGeometry(0.023, 0.028, 0.26, 6)
+      leg.translate(side * 0.09, -0.36, 0.04)
+      legParts.push(leg)
+      for (let toe = 0; toe < 4; toe += 1) {
+        const forward = toe < 3
+        const end = new THREE.Vector3(side * 0.09 + (forward ? (toe - 1) * 0.04 : -side * 0.02), -0.495, forward ? -0.105 : 0.12)
+        const start = new THREE.Vector3(side * 0.09, -0.483, 0.035)
+        const direction = end.clone().sub(start)
+        const g = new THREE.CylinderGeometry(0.006, 0.012, direction.length(), 4)
+        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize()))
+        g.translate((end.x + start.x) / 2, (end.y + start.y) / 2, (end.z + start.z) / 2)
+        legParts.push(g)
+      }
     }
+    this.legs.add(mesh(combine(legParts), legMat))
     this.body.add(this.legs)
 
     const makeWing = (side: 1 | -1): Wing => {
@@ -321,14 +413,28 @@ export class MagpieModel {
       const mirror = new THREE.Group()
       mirror.scale.x = side
       root.add(mirror)
-      mirror.add(mesh(panel(0.52, 0.42, 0.36, 0.05, (t, c) => p.wing(t * 0.5, c))))
+      const innerParts = [panel(0.52, 0.42, 0.36, 0.05, (t, c) => p.wing(t * 0.5, c))]
+      for (let i = 0; i < 7; i += 1) {
+        const x = 0.04 + i * 0.067
+        innerParts.push(feather(new THREE.Vector3(x, 0.029 + i * 0.0008, 0.015), new THREE.Vector3(x + 0.035, 0.029, 0.36 + i * 0.009), 0.074,
+          (px, _y, z) => p.wing(THREE.MathUtils.clamp(px / 1.08, 0, 0.5), THREE.MathUtils.clamp((z + 0.12) / 0.49, 0, 1))))
+      }
+      // A single mesh per articulated segment, despite individually shaped feathers.
+      mirror.add(mesh(combine(innerParts)))
       const outer = new THREE.Group()
       outer.position.x = 0.5 * side
       root.add(outer)
       const outerMirror = new THREE.Group()
       outerMirror.scale.x = side
       outer.add(outerMirror)
-      outerMirror.add(mesh(panel(0.5, 0.36, 0.13, 0.17, (t, c) => p.wing(0.5 + t * 0.5, c))))
+      const outerParts = [panel(0.46, 0.36, 0.11, 0.14, (t, c) => p.wing(0.5 + t * 0.5, c))]
+      // Separated primaries make the unmistakable long, fingered magpie wing silhouette.
+      for (let i = 0; i < 6; i += 1) {
+        outerParts.push(feather(new THREE.Vector3(0.2 + i * 0.043, 0.025 + i * 0.0008, 0.035 + i * 0.036),
+          new THREE.Vector3(0.66 - i * 0.026, 0.025, 0.105 + i * 0.075), 0.078 - i * 0.003,
+          (x, _y, z) => p.wing(THREE.MathUtils.clamp(0.5 + x / 1.32, 0.5, 1), THREE.MathUtils.clamp((z + 0.06) / 0.39, 0, 1))))
+      }
+      outerMirror.add(mesh(combine(outerParts)))
       this.body.add(root)
       return { root, outer }
     }

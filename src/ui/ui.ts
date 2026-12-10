@@ -10,13 +10,14 @@ import { SKINS, VARIANTS, skinById } from '../game/magpies'
 import { homeScreen } from '../pwa/pwa'
 import { errorCode, formatPrice, type BoardId, type FeatherItemId, type Online, type ProductId } from '../online/online'
 
-export type Screen = 'boot' | 'title' | 'hud' | 'pause' | 'settings' | 'leaderboard' | 'results' | 'shop' | 'wardrobe' | 'account' | 'install'
+export type Screen = 'boot' | 'title' | 'hud' | 'pause' | 'settings' | 'leaderboard' | 'results' | 'shop' | 'wardrobe' | 'account' | 'install' | 'journal'
 
 export type UiActions = {
   play(): void
   resume(): void
   restart(): void
   quit(): void
+  finishFlight(): void
   settings(patch: Partial<SaveData>): void
   /** Equipped skins changed (per flock bird). */
   skins(skins: (string | null)[]): void
@@ -48,8 +49,8 @@ const ICON = {
 
 /** Glyphs for control hints, per input method. */
 const GLYPH = {
-  keyboard: { keys: '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', swoop: '<kbd>F</kbd>', call: '<kbd>E</kbd>', switch: '<kbd>Q</kbd>', boost: '<kbd class="wide">Shift</kbd>', select: '<kbd>Enter</kbd>', back: '<kbd>Esc</kbd>' },
-  gamepad: { keys: '<kbd class="round">L</kbd>', swoop: '<kbd class="round x">X</kbd>', call: '<kbd class="round y">Y</kbd>', switch: '<kbd class="round">LB</kbd>', boost: '<kbd class="round">RB</kbd>', select: '<kbd class="round a">A</kbd>', back: '<kbd class="round b">B</kbd>' },
+  keyboard: { keys: '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', swoop: '<kbd>F</kbd>', call: '<kbd>E</kbd>', switch: '<kbd>Q</kbd>', boost: '<kbd class="wide">Shift</kbd>', rest: '<kbd>R</kbd>', select: '<kbd>Enter</kbd>', back: '<kbd>Esc</kbd>' },
+  gamepad: { keys: '<kbd class="round">L</kbd>', swoop: '<kbd class="round x">X</kbd>', call: '<kbd class="round y">Y</kbd>', switch: '<kbd class="round">LB</kbd>', boost: '<kbd class="round">RB</kbd>', rest: '<kbd class="round b">B</kbd>', select: '<kbd class="round a">A</kbd>', back: '<kbd class="round b">B</kbd>' },
 }
 
 /**
@@ -73,6 +74,9 @@ export class Ui {
   private shopTone: 'good' | 'bad' | '' = ''
   private busy = false
   private onlineResult = ''
+  private radarDrawAt = -Infinity
+  private radarContext: CanvasRenderingContext2D | null = null
+  private knownBadges = new Set<string>()
   /** Use one bonus egg on the next run (title-screen toggle, shown when the player has some). */
   wantsBonusEgg = false
 
@@ -96,6 +100,8 @@ export class Ui {
     this.online.addEventListener('change', () => this.renderOnline())
     this.translate()
     this.refreshSettings()
+    this.renderOnline()
+    this.knownBadges = new Set(this.milestones().filter(m => m.earned).map(m => m.id))
   }
 
   // ─── screens ────────────────────────────────────────────────────────────
@@ -120,9 +126,11 @@ export class Ui {
   private setScreen(screen: Screen): void {
     this.screen = screen
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-screen]')) {
-      const active = el.dataset.screen === screen || (el.dataset.screen === 'hud' && (screen === 'pause' || screen === 'results' || (screen === 'settings' && this.stack.includes('pause'))))
+      const active = el.dataset.screen === screen || (el.dataset.screen === 'hud' && (screen === 'pause' || screen === 'results' || this.stack.includes('pause') || this.stack.includes('results')))
       el.classList.toggle('is-active', active)
-      el.setAttribute('aria-hidden', String(!active))
+      // Background HUD remains visible through overlays, but cannot receive focus or clicks.
+      el.inert = el.dataset.screen !== screen
+      el.setAttribute('aria-hidden', String(el.dataset.screen !== screen))
     }
     this.root.dataset.activeScreen = screen
     if (screen === 'title') {
@@ -131,6 +139,7 @@ export class Ui {
       this.renderInstall()
     }
     if (screen === 'leaderboard') this.renderLeaderboard()
+    if (screen === 'journal') this.renderJournal()
     if (screen === 'shop') {
       this.renderShop()
       void this.online.loadCatalog().then(() => this.renderShop())
@@ -141,7 +150,10 @@ export class Ui {
       this.renderAccount()
       void this.loadOrders()
     }
-    if (screen === 'hud') this.lastEggs = -1
+    if (screen === 'hud') {
+      this.lastEggs = -1
+      this.radarDrawAt = -Infinity
+    }
     // Focus the first control so keyboard and gamepad players can act immediately.
     requestAnimationFrame(() => {
       const first = this.navItems()[0]
@@ -158,9 +170,33 @@ export class Ui {
   // ─── HUD ────────────────────────────────────────────────────────────────
 
   updateHud(run: RunState, hud: HudStatus): void {
+    const activityMode = run.mode === 'patrol' || run.mode === 'explore'
+    this.root.dataset.runMode = run.mode
     this.set('score', run.score.toLocaleString('en'))
-    this.set('clock', formatClock(run.timeLeft))
-    this.q('.hud-clock').classList.toggle('is-low', run.timeLeft <= 20)
+    this.q('[data-screen="pause"] [data-action="finish-flight"]').classList.toggle('is-hidden', run.mode !== 'explore')
+    this.q('[data-screen="pause"] [data-action="quit"]').classList.toggle('is-hidden', run.mode === 'explore')
+    this.set('clock', formatClock(run.mode === 'explore' ? run.elapsed : run.timeLeft))
+    this.set('clock-label', this.i18n.t(`hud.clock.${run.mode}`))
+    this.q('.hud-clock').classList.toggle('is-low', run.mode !== 'explore' && run.timeLeft <= 20)
+    this.q('.hud-activity').classList.toggle('is-hidden', !activityMode)
+    this.q('.touch-rest').classList.toggle('is-hidden', !activityMode)
+    this.q('.hud-rest').classList.toggle('is-hidden', !activityMode)
+    if (activityMode && hud.activity) {
+      const a = hud.activity
+      this.set('route', `${a.rings} / ${a.totalRings}`)
+      this.set('carry', `${a.carrying} / 3`)
+      this.set('nest-care', this.i18n.t(run.mode === 'explore' ? 'hud.nestSafe' : run.nestShield > 0 ? 'hud.nestShield' : 'hud.nestCare', { n: a.deliveries, s: Math.ceil(run.nestShield) }))
+      this.set('activity-phase', this.i18n.t(run.mode === 'explore' ? 'hud.phase.explore' : a.calm ? 'hud.phase.calm' : 'hud.phase.busy'))
+      this.q('.activity-phase').classList.toggle('is-busy', run.mode === 'patrol' && !a.calm)
+      this.q('.hud-activity').classList.toggle('is-resting', a.resting)
+      this.set('rest-label', this.i18n.t(a.resting ? 'hud.launch' : 'hud.rest'))
+      this.set('rest-status', this.i18n.t(a.resting ? 'hud.resting' : 'hud.flying'))
+      this.q('.touch-rest span')!.textContent = this.i18n.t(a.resting ? 'touch.launch' : 'touch.rest')
+      const next = a.next
+      const distance = next && hud.radar ? Math.round(Math.hypot(next.x - hud.radar.bird.x, next.z - hud.radar.bird.z)) : 0
+      this.set('activity-next', this.i18n.t(next ? `hud.next.${next.kind}` : 'hud.next.none', { m: distance, h: next ? Math.round(next.y) : 0 }))
+    }
+    if (hud.radar) this.drawRadar(hud.radar)
 
     if (run.eggs !== this.lastEggs) {
       const eggs = this.q('.hud-eggs')
@@ -178,7 +214,7 @@ export class Ui {
         void combo.offsetWidth
         combo.classList.add('pop')
       }
-      this.q<HTMLElement>('.hud-combo-bar i').style.transform = `scaleX(${run.comboTimer / CONFIG.score.comboWindow})`
+      this.q<HTMLElement>('.hud-combo-bar i').style.transform = `scaleX(${Math.min(1, run.comboTimer / (activityMode ? CONFIG.patrol.comboWindow : CONFIG.score.comboWindow))})`
     }
 
     for (const card of this.qa('.hud-flock .flock-card')) {
@@ -208,6 +244,82 @@ export class Ui {
       reticle.style.transform = `translate(${hud.lock.x}px, ${hud.lock.y}px)`
       reticle.classList.toggle('is-locked', hud.lock.locked)
     }
+  }
+
+  /** Fixed, north-up territory map. Reuse the canvas and draw at most five times a second. */
+  private drawRadar(radar: HudStatus['radar']): void {
+    const now = performance.now()
+    if (now - this.radarDrawAt < 200) return
+    this.radarDrawAt = now
+    const canvas = this.q<HTMLCanvasElement>('.radar-canvas')
+    const ctx = this.radarContext ?? (this.radarContext = canvas.getContext('2d'))
+    if (!ctx) return
+    const map = (n: number) => 64 + Math.max(-72, Math.min(72, n)) * 56 / 72
+    ctx.setTransform(2, 0, 0, 2, 0, 0)
+    ctx.clearRect(0, 0, 128, 128)
+    ctx.fillStyle = '#151f1ee8'
+    ctx.fillRect(0, 0, 128, 128)
+    ctx.strokeStyle = '#fbf6ea20'
+    ctx.lineWidth = 0.75
+    for (const v of [8, 36, 64, 92, 120]) {
+      ctx.beginPath(); ctx.moveTo(v, 8); ctx.lineTo(v, 120); ctx.stroke()
+      ctx.beginPath(); ctx.moveTo(8, v); ctx.lineTo(120, v); ctx.stroke()
+    }
+    const dot = (x: number, z: number, size: number, color: string) => {
+      ctx.beginPath(); ctx.arc(map(x), map(z), size, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill()
+    }
+    for (const p of radar.people) dot(p.x, p.z, p.threat ? 2.7 : 1.8, p.threat ? '#ff6a70' : '#fbf6ea9e')
+    for (const m of radar.markers) {
+      const x = map(m.x), y = map(m.z)
+      ctx.strokeStyle = m.kind === 'nest' ? '#9fe8c9' : '#ffcf4a'
+      ctx.lineWidth = 1.7
+      ctx.beginPath()
+      if (m.kind === 'supply') {
+        ctx.moveTo(x, y - 3.5); ctx.lineTo(x + 3.5, y); ctx.lineTo(x, y + 3.5); ctx.lineTo(x - 3.5, y); ctx.closePath()
+      } else ctx.arc(x, y, m.kind === 'nest' ? 7 : 4, 0, Math.PI * 2)
+      ctx.stroke()
+    }
+    const nx = map(radar.nest.x), nz = map(radar.nest.z)
+    ctx.strokeStyle = '#9fe8c980'; ctx.lineWidth = 1
+    ctx.beginPath(); ctx.arc(nx, nz, 8, 0, Math.PI * 2); ctx.stroke()
+    ctx.fillStyle = '#9fe8c9'; ctx.fillRect(nx - 3, nz - 3, 6, 6)
+    ctx.save()
+    ctx.translate(map(radar.bird.x), map(radar.bird.z)); ctx.rotate(-radar.bird.yaw)
+    ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(4, 4); ctx.lineTo(0, 2); ctx.lineTo(-4, 4); ctx.closePath()
+    ctx.fillStyle = '#fff9e9'; ctx.strokeStyle = '#15191c'; ctx.lineWidth = 1.4; ctx.fill(); ctx.stroke()
+    ctx.restore()
+  }
+
+  private milestones() {
+    const j = this.save.data.journal
+    return [
+      { id: 'first', value: j?.runs ?? 0, target: 1 },
+      { id: 'rings', value: j?.rings ?? 0, target: 5 },
+      { id: 'delivery', value: j?.deliveries ?? 0, target: 1 },
+      { id: 'calls', value: j?.calls ?? 0, target: 10 },
+      { id: 'scares', value: j?.scares ?? 0, target: 25 },
+      { id: 'flight', value: j?.seconds ?? 0, target: 1800 },
+    ].map(m => ({ ...m, earned: m.value >= m.target }))
+  }
+
+  private badgeMarkup(results = false): string {
+    const milestones = this.milestones().filter(m => !results || m.earned)
+    return milestones.map(m => {
+      const fresh = results && !this.knownBadges.has(m.id)
+      const progress = m.id === 'flight' ? this.i18n.t('journal.minutes', { n: Math.min(30, Math.floor(m.value / 60)) }) : `${Math.min(m.value, m.target)} / ${m.target}`
+      return `<article class="journal-badge ${m.earned ? 'is-earned' : ''} ${fresh ? 'is-new' : ''}"><span class="milestone-icon">${m.earned ? ICON.star : ICON.lock}</span><div><b>${esc(this.i18n.t(`journal.badge.${m.id}`))}</b><small>${esc(this.i18n.t(`journal.goal.${m.id}`))}</small></div><em>${esc(this.i18n.t(fresh ? 'journal.new' : m.earned ? 'journal.earned' : 'journal.progress', { n: progress }))}</em></article>`
+    }).join('') || `<p class="journal-empty">${esc(this.i18n.t('journal.empty'))}</p>`
+  }
+
+  private renderJournal(): void {
+    const j = this.save.data.journal
+    const stats = [
+      ['runs', j?.runs ?? 0], ['time', formatClock(j?.seconds ?? 0)], ['rings', j?.rings ?? 0],
+      ['deliveries', j?.deliveries ?? 0], ['calls', j?.calls ?? 0], ['scares', j?.scares ?? 0],
+      ['hits', j?.hits ?? 0], ['bestScore', j?.bestScore ?? 0],
+    ] as const
+    this.q('.journal-stats').innerHTML = stats.map(([key, n]) => `<div><dt>${esc(this.i18n.t(`journal.stat.${key}`))}</dt><dd>${typeof n === 'number' ? n.toLocaleString('en') : esc(n)}</dd></div>`).join('')
+    this.q('.journal-badges').innerHTML = this.badgeMarkup()
   }
 
   popup(text: string, at: Point, kind: PopupKind): void {
@@ -241,8 +353,9 @@ export class Ui {
     }
     const method = this.input.method
     const glyph = method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
-    const key = hint === 'nest' ? 'hint.nest' : `hint.${hint}.${method}`
-    el.querySelector('span')!.innerHTML = this.i18n.t(key, { keys: glyph.keys, swoop: glyph.swoop, call: glyph.call, switch: glyph.switch, boost: glyph.boost })
+    const mode = this.root.dataset.runMode
+    const key = hint === 'nest' ? (mode === 'patrol' || mode === 'explore' ? `hint.nest.${mode}` : 'hint.nest') : `hint.${hint}.${method}`
+    el.querySelector('span')!.innerHTML = this.i18n.t(key, { keys: glyph.keys, swoop: glyph.swoop, call: glyph.call, switch: glyph.switch, boost: glyph.boost, rest: glyph.rest })
     el.classList.add('is-active')
   }
 
@@ -261,9 +374,21 @@ export class Ui {
     this.lastRun = run
     this.savedRank = -1
     const won = run.phase === 'won'
+    const casual = run.mode === 'patrol' || run.mode === 'explore'
     const el = this.q('[data-screen="results"]')
     el.classList.toggle('is-won', won)
-    this.q('.results-title').setAttribute('data-i18n', won ? 'results.won' : 'results.lost')
+    el.classList.toggle('is-casual', casual)
+    this.q('.results-title').setAttribute('data-i18n', run.mode === 'explore' ? 'results.explore' : run.mode === 'patrol' ? (won ? 'results.patrol' : 'results.patrolLost') : won ? 'results.won' : 'results.lost')
+    this.q('.results-stars').classList.toggle('is-hidden', casual)
+    this.q('.results-mode').textContent = this.i18n.t(`mode.name.${run.mode}`)
+    this.q('.results-duration').textContent = this.i18n.t('results.duration', { t: formatClock(run.elapsed) })
+    this.q('.results-activities').classList.toggle('is-hidden', !casual)
+    this.q('.r-rings').textContent = String(run.rings ?? 0)
+    this.q('.r-supplies').textContent = String(run.supplies ?? 0)
+    this.q('.r-deliveries').textContent = String(run.deliveries ?? 0)
+    this.q('.r-calls').textContent = String(run.calls ?? 0)
+    this.q('.results-badges').innerHTML = this.badgeMarkup(true)
+    this.knownBadges = new Set(this.milestones().filter(m => m.earned).map(m => m.id))
     const n = stars(run)
     for (const [i, s] of this.qa('.results-stars .star').entries()) {
       s.classList.toggle('is-on', i < n)
@@ -281,13 +406,13 @@ export class Ui {
     this.q('.r-egg-bonus').textContent = `+${fmt(run.eggBonus)}`
     this.q('.r-total').textContent = fmt(run.score)
     const best = this.save.data.leaderboard[0]?.score ?? 0
-    this.q('.results-best').classList.toggle('is-active', !run.unranked && run.score > best && run.score > 0)
+    this.q('.results-best').classList.toggle('is-active', !casual && !run.unranked && run.score > best && run.score > 0)
     const form = this.q('.results-save')
-    form.classList.toggle('is-hidden', run.unranked || run.score <= 0 || insertScore(this.save.data.leaderboard, this.entry(run)).rank < 0)
+    form.classList.toggle('is-hidden', casual || run.unranked || run.score <= 0 || insertScore(this.save.data.leaderboard, this.entry(run)).rank < 0)
     form.classList.remove('is-saved')
     this.q<HTMLInputElement>('.results-name').value = this.save.data.playerName
     this.q('.results-rank').textContent = ''
-    this.onlineResult = run.unranked ? 'results.online.unranked' : this.online.signedIn ? 'results.online.sending' : this.online.offline ? '' : 'results.online.login'
+    this.onlineResult = casual ? 'results.online.casual' : run.unranked ? 'results.online.unranked' : this.online.signedIn ? 'results.online.sending' : this.online.offline ? '' : 'results.online.login'
     this.renderOnlineResult()
     this.translate()
     this.show('results')
@@ -295,6 +420,7 @@ export class Ui {
 
   /** Called by main.ts when the online submission finishes. */
   onlineSubmitted(r: { ok: boolean; feathers: number } | null): void {
+    if (this.lastRun?.mode === 'patrol' || this.lastRun?.mode === 'explore') return
     if (!r) this.onlineResult = this.online.signedIn ? 'results.online.failed' : this.onlineResult
     else this.onlineResult = r.ok ? (r.feathers > 0 ? 'results.online.feathers' : 'results.online.posted') : 'results.online.failed'
     this.lastFeathers = r?.feathers ?? 0
@@ -314,7 +440,7 @@ export class Ui {
   }
 
   private saveScore(): void {
-    if (!this.lastRun || this.lastRun.unranked || this.savedRank >= 0) return
+    if (!this.lastRun || this.lastRun.mode === 'patrol' || this.lastRun.mode === 'explore' || this.lastRun.unranked || this.savedRank >= 0) return
     const entry = this.entry(this.lastRun)
     const { board, rank } = insertScore(this.save.data.leaderboard, entry)
     this.save.update({ leaderboard: board, playerName: entry.name })
@@ -395,11 +521,14 @@ export class Ui {
     const d = this.save.data
     const plus = this.online.seasonPlus
     const mode = this.q('[data-action="cycle-mode"]')
-    mode.innerHTML = `<span>${esc(this.i18n.t(`mode.${d.mode}`))}</span>${!plus && d.mode !== 'classic' ? ICON.lock : ''}`
+    mode.innerHTML = `<span>${esc(this.i18n.t(`mode.${d.mode}`))}</span>${!plus && d.mode === 'endless' ? ICON.lock : ''}`
+    mode.setAttribute('aria-label', this.i18n.t('setup.changeMode', { mode: this.i18n.t(`mode.name.${d.mode}`) }))
+    this.q('.mode-duration').textContent = this.i18n.t(`mode.duration.${d.mode}`)
+    this.q('.mode-help').textContent = this.i18n.t(`mode.help.${d.mode}`)
     const loc = this.q('[data-action="cycle-location"]')
     loc.innerHTML = `<span>${esc(this.i18n.t(`location.${d.location}`))}</span>${!plus && d.location !== 'park' ? ICON.lock : ''}`
     const egg = this.q('[data-action="toggle-egg"]')
-    const eggs = this.online.signedIn ? this.online.state.bonusEggs : 0
+    const eggs = this.online.state.bonusEggs
     if (eggs < 1) this.wantsBonusEgg = false
     egg.classList.toggle('is-hidden', eggs < 1)
     egg.setAttribute('aria-pressed', String(this.wantsBonusEgg))
@@ -444,7 +573,7 @@ export class Ui {
       const label = skin ? this.i18n.t(skin.nameKey) : this.i18n.t('shop.bonusEgg')
       const extra = !skin ? `<small>${esc(this.i18n.t('shop.bonusEggHave', { n: o.state.bonusEggs }))}</small>` : ''
       const btn = have ? `<span class="product-owned">${esc(this.i18n.t('shop.owned'))}</span>`
-        : o.signedIn && !o.offline ? `<button data-nav class="btn btn-small" data-action="spend" data-item="${i.id}" ${o.state.feathers < i.cost ? 'data-short="1"' : ''}><span>${ICON.feather}${i.cost}</span></button>` : `<span class="product-price">${ICON.feather}${i.cost}</span>`
+        : !o.offline ? `<button data-nav class="btn btn-small" data-action="spend" data-item="${i.id}" ${o.state.feathers < i.cost ? 'data-short="1"' : ''}><span>${ICON.feather}${i.cost}</span></button>` : `<span class="product-price">${ICON.feather}${i.cost}</span>`
       return `<div class="feather-item">${skin ? `<span class="swatch" style="--a:${skin.swatch[0]};--b:${skin.swatch[1]}"></span>` : `<span class="swatch swatch-egg">${ICON.egg}</span>`}<span class="feather-name">${esc(label)}${extra}</span>${btn}</div>`
     }).join('')
     this.q('.shop-body').innerHTML = `
@@ -481,7 +610,7 @@ export class Ui {
         return `<button data-nav class="skin-opt ${on ? 'is-on' : ''} ${ok ? '' : 'is-locked'}" data-action="equip" data-bird="${bi}" data-skin="${id ?? ''}" aria-pressed="${on}" title="${esc(name)}"><span class="skin-head">${magpieHead(main, accent)}</span><small>${esc(name)}</small>${tag ? `<em>${ICON.lock}${esc(tag)}</em>` : ''}</button>`
       }).join('')
       return `<div class="wardrobe-row"><div class="wardrobe-bird"><b>${esc(this.i18n.t(v.nameKey))}</b><small>${esc(this.i18n.t(v.traitKey))}</small></div><div class="wardrobe-opts">${options}</div></div>`
-    }).join('') + `<p class="shop-note">${esc(this.i18n.t(o.signedIn ? 'wardrobe.note' : 'wardrobe.loginNote'))}</p>`
+    }).join('') + `<p class="shop-note">${esc(this.i18n.t('wardrobe.note'))}</p>`
   }
 
   private renderAccount(): void {
@@ -579,10 +708,11 @@ export class Ui {
 
   private cycle(kind: 'mode' | 'location'): void {
     const d = this.save.data
-    const next = kind === 'mode' ? (d.mode === 'classic' ? 'endless' : 'classic') : (d.location === 'park' ? 'beach' : 'park')
+    const modes: SaveData['mode'][] = ['patrol', 'explore', 'classic', 'endless']
+    const next = kind === 'mode' ? modes[(modes.indexOf(d.mode) + 1) % modes.length] : (d.location === 'park' ? 'beach' : 'park')
     this.actions.settings(kind === 'mode' ? { mode: next as SaveData['mode'] } : { location: next as SaveData['location'] })
     this.renderSetup()
-    if (next !== 'classic' && next !== 'park' && !this.online.seasonPlus) this.banner('setup.locked', 'bad')
+    if ((next === 'endless' || next === 'beach') && !this.online.seasonPlus) this.banner('setup.locked', 'bad')
   }
 
   private renderBest(): void {
@@ -632,8 +762,10 @@ export class Ui {
       case 'resume': this.actions.resume(); break
       case 'restart': this.actions.restart(); break
       case 'quit': this.actions.quit(); break
+      case 'finish-flight': this.actions.finishFlight(); break
       case 'settings': this.push('settings'); break
       case 'leaderboard': this.push('leaderboard'); break
+      case 'journal': this.push('journal'); break
       case 'back': this.back(); break
       case 'save-score': this.saveScore(); break
       case 'pause': window.dispatchEvent(new CustomEvent('game:pause')); break
@@ -705,6 +837,11 @@ export class Ui {
     if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
       e.preventDefault()
       this.moveFocus(e.code === 'ArrowDown' ? 1 : -1)
+    } else if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && (e.target as HTMLElement).parentElement?.matches('.seg, .seg-tabs')) {
+      e.preventDefault()
+      const el = e.target as HTMLElement
+      const next = (e.code === 'ArrowRight' ? el.nextElementSibling : el.previousElementSibling) as HTMLElement | null
+      next?.focus()
     }
   }
 
@@ -715,7 +852,11 @@ export class Ui {
       this.renderPrompts()
       this.renderHint()
     }
-    if (this.screen === 'hud' || this.screen === 'boot') return
+    if (this.screen === 'hud' || this.screen === 'boot') {
+      this.input.consume('confirm')
+      this.input.consume('back')
+      return
+    }
     if (this.input.method !== 'gamepad') {
       this.input.consume('confirm')
       this.input.consume('back')
@@ -733,9 +874,9 @@ export class Ui {
       r.value = String(Number(r.value) + Math.sign(x) * Number(r.step || 0.1))
       r.dispatchEvent(new Event('input', { bubbles: true }))
       this.navRepeat = 0.12
-    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.parentElement?.matches('.seg')) {
+    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.parentElement?.matches('.seg, .seg-tabs, .setup-row, .menu-sub')) {
       const sib = (Math.sign(x) > 0 ? active.nextElementSibling : active.previousElementSibling) as HTMLElement | null
-      sib?.focus()
+      if (sib?.matches('[data-nav]') && !sib.classList.contains('is-hidden')) sib.focus()
       this.navRepeat = 0.22
     } else if (Math.abs(y) < 0.3 && Math.abs(x) < 0.3) {
       this.navRepeat = 0
@@ -746,7 +887,10 @@ export class Ui {
 
   private navItems(): HTMLElement[] {
     const screen = this.q(`[data-screen="${this.screen}"]`)
-    return [...screen.querySelectorAll<HTMLElement>('[data-nav]')].filter(el => el.offsetParent !== null && !el.closest('.is-hidden'))
+    const items = [...screen.querySelectorAll<HTMLElement>('[data-nav]')].filter(el => el.offsetParent !== null && !el.closest('.is-hidden'))
+    // Take Flight is the title's primary action; keep Account reachable at the end of pad navigation.
+    if (this.screen === 'title') items.sort((a, b) => Number(b.dataset.action === 'play') - Number(a.dataset.action === 'play') || Number(a.dataset.action === 'account') - Number(b.dataset.action === 'account'))
+    return items
   }
 
   private moveFocus(dir: 1 | -1): void {
@@ -755,7 +899,7 @@ export class Ui {
     // Buttons inside one segmented control count as a single row.
     const rows: HTMLElement[][] = []
     for (const el of items) {
-      const seg = el.parentElement?.matches('.seg') ? el.parentElement : null
+      const seg = el.parentElement?.matches('.seg, .seg-tabs') ? el.parentElement : null
       const last = rows[rows.length - 1]
       if (seg && last && last[0].parentElement === seg) last.push(el)
       else rows.push([el])
@@ -786,6 +930,8 @@ export class Ui {
     for (const el of this.qa('.prompts')) el.innerHTML = html
     const carolKey = this.q('.hud-carol kbd-slot')
     if (carolKey) carolKey.innerHTML = this.input.method === 'touch' ? '' : g.call
+    this.q('.hud-rest kbd-slot').innerHTML = this.input.method === 'touch' ? '' : g.rest
+    this.q('.pause-help').textContent = this.i18n.t(this.input.method === 'gamepad' ? 'pause.help.gamepad' : this.input.method === 'touch' ? 'pause.help.touch' : 'pause.help')
     for (const el of this.qa('.hud-flock .flock-key')) el.innerHTML = this.input.method === 'keyboard' ? `<kbd>${Number(el.closest<HTMLElement>('.flock-card')!.dataset.bird) + 1}</kbd>` : ''
   }
 
@@ -839,8 +985,11 @@ export class Ui {
         <button data-nav class="btn btn-small btn-setup" data-action="cycle-location"></button>
         <button data-nav class="btn btn-small btn-setup is-hidden" data-action="toggle-egg"></button>
       </div>
+      <div class="mode-summary"><span class="mode-duration"></span><p class="mode-help"></p></div>
+      <p class="setup-note" data-i18n="setup.guest"></p>
       <button data-nav class="btn btn-shop" data-action="shop"><span data-i18n="menu.shop"></span></button>
       <div class="menu-sub">
+        <button data-nav class="btn btn-small btn-journal" data-action="journal"><span data-i18n="menu.journal"></span></button>
         <button data-nav class="btn btn-small" data-action="wardrobe"><span data-i18n="menu.wardrobe"></span></button>
         <button data-nav class="btn btn-small" data-action="leaderboard"><span data-i18n="menu.leaderboard"></span></button>
         <button data-nav class="btn btn-small" data-action="settings"><span data-i18n="menu.settings"></span></button>
@@ -860,7 +1009,7 @@ export class Ui {
     <div class="hud-panel hud-cores"><span class="hud-core-icon">${ICON.feather}</span><b data-slot="score"></b></div>
   </div>
   <div class="hud-top-center">
-    <div class="hud-clock"><b data-slot="clock"></b></div>
+    <div class="hud-clock"><span data-slot="clock-label"></span><b data-slot="clock"></b></div>
     <div class="hud-compass is-hidden"><span class="hud-compass-arrow">${ICON.arrow}</span><b data-slot="distance"></b></div>
   </div>
   <div class="hud-top-right">
@@ -868,8 +1017,16 @@ export class Ui {
     <button class="hud-pause" data-action="pause" data-i18n-label="touch.pause">${ICON.pause}</button>
   </div>
   <div class="hud-combo"><b data-slot="combo"></b><span data-i18n="hud.combo"></span><div class="hud-combo-bar"><i></i></div></div>
+  <div class="hud-activity is-hidden">
+    <div class="activity-heading"><span class="activity-phase" data-slot="activity-phase"></span><span class="activity-rest" data-slot="rest-status"></span></div>
+    <div class="activity-counts"><div><span data-i18n="hud.route"></span><b data-slot="route"></b></div><div><span data-i18n="hud.carry"></span><b data-slot="carry"></b></div></div>
+    <p class="activity-next" data-slot="activity-next"></p>
+    <p class="activity-care" data-slot="nest-care"></p>
+  </div>
+  <div class="hud-radar"><div class="radar-heading"><b data-i18n="hud.radar"></b><span>N</span></div><canvas class="radar-canvas" width="256" height="256" role="img" data-i18n-label="hud.radarLabel"></canvas><div class="radar-legend"><span class="radar-nest" data-i18n="hud.radarNest"></span><span class="radar-person" data-i18n="hud.radarPeople"></span><span class="radar-route" data-i18n="hud.radarRoute"></span></div></div>
   <div class="hud-flock">${flock}</div>
   <div class="hud-carol"><span class="hud-carol-ring">${ICON.note}</span><span class="hud-carol-label" data-i18n="hud.carol"></span><kbd-slot></kbd-slot></div>
+  <div class="hud-rest is-hidden"><kbd-slot></kbd-slot><span data-slot="rest-label"></span></div>
   <div class="banner"></div>
   <div class="hint"><span></span></div>
   <div class="touch">
@@ -878,6 +1035,7 @@ export class Ui {
     <button class="touch-btn touch-boost" data-touch="boost"><span data-i18n="touch.boost"></span></button>
     <button class="touch-btn touch-call" data-touch="call"><span data-i18n="touch.call"></span></button>
     <button class="touch-btn touch-switch" data-touch="switch"><span data-i18n="touch.switch"></span></button>
+    <button class="touch-btn touch-rest is-hidden" data-touch="rest"><span data-i18n="touch.rest"></span></button>
   </div>
 </section>
 
@@ -888,6 +1046,7 @@ export class Ui {
       <button data-nav class="btn btn-primary" data-action="resume"><span data-i18n="menu.continue"></span></button>
       <button data-nav class="btn" data-action="restart"><span data-i18n="menu.restart"></span></button>
       <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
+      <button data-nav class="btn is-hidden" data-action="finish-flight"><span data-i18n="menu.finishFlight"></span></button>
       <button data-nav class="btn" data-action="quit"><span data-i18n="menu.quit"></span></button>
     </nav>
     <p class="pause-help" data-i18n="pause.help"></p>
@@ -977,11 +1136,25 @@ export class Ui {
   <footer class="bottom-bar"><div class="prompts"></div></footer>
 </section>
 
+<section class="screen screen-journal screen-modal" data-screen="journal">
+  <div class="modal modal-wide modal-journal">
+    <div class="journal-heading"><span class="journal-kicker" data-i18n="journal.kicker"></span><h2 class="modal-title" data-i18n="journal.title"></h2><p data-i18n="journal.lead"></p></div>
+    <dl class="journal-stats"></dl>
+    <h3 class="journal-subtitle" data-i18n="journal.milestones"></h3>
+    <div class="journal-badges"></div>
+    <p class="journal-note" data-i18n="journal.note"></p>
+    <nav class="menu menu-row"><button data-nav class="btn btn-primary" data-action="back"><span data-i18n="menu.back"></span></button></nav>
+  </div>
+  <footer class="bottom-bar"><div class="prompts"></div></footer>
+</section>
+
 <section class="screen screen-results screen-modal" data-screen="results">
   <div class="modal modal-results">
     <div class="results-stars">${`<span class="star">${ICON.star}</span>`.repeat(3)}</div>
     <h2 class="results-title modal-title"></h2>
+    <div class="results-meta"><span class="results-mode"></span><span class="results-duration"></span></div>
     <div class="results-best" data-i18n="results.newBest"></div>
+    <dl class="results-activities is-hidden"><div><dt data-i18n="results.rings"></dt><dd class="r-rings"></dd></div><div><dt data-i18n="results.supplies"></dt><dd class="r-supplies"></dd></div><div><dt data-i18n="results.deliveries"></dt><dd class="r-deliveries"></dd></div><div><dt data-i18n="results.calls"></dt><dd class="r-calls"></dd></div></dl>
     <dl class="results-table">
       <div><dt data-i18n="results.scares"></dt><dd></dd><dd class="r-scares"></dd></div>
       <div><dt data-i18n="results.hits"></dt><dd></dd><dd class="r-hits"></dd></div>
@@ -991,6 +1164,7 @@ export class Ui {
       <div class="r-bonus"><dt data-i18n="results.eggBonus"></dt><dd class="r-eggs"></dd><dd class="r-egg-bonus"></dd></div>
       <div class="r-total-row"><dt data-i18n="results.total"></dt><dd></dd><dd class="r-total"></dd></div>
     </dl>
+    <div class="results-milestones"><h3 data-i18n="journal.completed"></h3><div class="results-badges"></div></div>
     <div class="results-save">
       <input data-nav class="results-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" data-i18n-placeholder="results.name">
       <button data-nav class="btn btn-small" data-action="save-score"><span data-i18n="results.save"></span></button>
@@ -1001,6 +1175,7 @@ export class Ui {
     <nav class="menu menu-row">
       <button data-nav class="btn btn-primary" data-action="restart"><span data-i18n="results.retry"></span></button>
       <button data-nav class="btn" data-action="quit"><span data-i18n="results.title"></span></button>
+      <button data-nav class="btn btn-small" data-action="journal"><span data-i18n="menu.journal"></span></button>
     </nav>
   </div>
 </section>`

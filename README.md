@@ -23,13 +23,24 @@ pnpm smoke    # after build: headless playthrough (fly, swoop, carol, switch, me
 | Swoop at the locked target | F or left click | X / RT | SWOOP |
 | Carol (scares score x1.5 for a few seconds) | E | Y | CAROL |
 | Switch magpie | Q, or 1 / 2 / 3 | LB | SWITCH |
+| Rest / launch | R | B | REST / LAUNCH (casual modes) |
 | Pause | Esc or P | Start | Pause button |
 
 - **Scare** a person by swooping close past them. **Hit** them for more points. Chained swoops build a combo.
 - **Intruders** walk into the red ring around the nest tree. If they get through, you lose one of the three
   eggs. Chase them off for a "Nest defended" bonus.
 - Each magpie has **stamina**. Resting birds perch, recover, and carol on their own.
-- The season lasts 2:30. Every egg you still have at the end adds a bonus. Your best scores are saved locally.
+- **Sky Patrol** is a relaxed six-minute season with quiet intervals. **Free Flight** is untimed with no egg loss. The original **Arcade** season still lasts 2:30, and Season+ adds **Endless**. Only Arcade and Endless submit to the existing ranked boards.
+
+## Relaxed play and activities
+
+Sky Patrol starts with 55 seconds of quiet skies followed by a 35-second busier interval, repeated over six minutes. Cruise and steering are eased, stamina regenerates more generously, and combos allow nine seconds between swoops. Only selected intruders threaten the nest; there is a grace period, a minimum warning time and a cooldown between egg losses. A carol protects the nest for eight seconds.
+
+Both casual modes include optional elevated eight-hoop trails and floating twig bundles. Fly through three supplies and return near the nest at branch height to deliver them for 500 points and repair one lost egg. A trail awards 150 per hoop and 400 on completion, then offers a new route. Radar shows the nest, next hoop, supplies and people. R sends your bird home to rest; R, Flap or Swoop launches again. Free Flight is finished from Pause → Finish flight.
+
+The Field Journal records completed flights, time, rings, deliveries, songs, scares, hits and a best score, with six local milestone badges. It needs no login, gives no paid currency and merges conservatively with cloud saves. Purchased skins and Season+ content remain unchanged.
+
+Graphics now include more detailed bird plumage, enriched park/beach scenery and gradual morning-to-afternoon light during relaxed play. Low/medium/high quality remain selectable. Bloom is restrained and a finite-colour pass runs before it; location/quality changes dispose the previous render chain.
 
 ## The flock
 
@@ -52,7 +63,7 @@ pnpm smoke    # after build: headless playthrough (fly, swoop, carol, switch, me
 
 ## Online, shop and payments
 
-The game is free and fully playable without an account. Logging in with Manus (top-right chip) unlocks buying, cloud saves and online scores.
+The game is free and fully playable without an account. Buying needs no account: purchases belong to the browser’s private restore code. The Account screen lets players copy or enter it on another device. Manus login is optional for cloud saves and ranked online scores.
 
 | Product | Price (AUD) | What it gives |
 |---|---|---|
@@ -61,13 +72,13 @@ The game is free and fully playable without an account. Logging in with Manus (t
 | 500 Feathers | A$1.99 each | Soft currency: single skins (250) and bonus eggs (120) |
 | Swoop Club | A$2.99 / month | Double feathers per posted run, Crested skin, a monthly skin, member badge |
 
-- **Payments**: Stripe Checkout (currently **test mode**: card 4242 4242 4242 4242). Items unlock only from the signed Stripe webhook (`/api/stripe/webhook`), never from the return URL. Members can cancel/resume in Account, or open the Stripe billing portal.
+- **Payments**: Stripe Checkout (the server detects live/test keys and only shows test-card instructions in test mode). Items unlock only from the signed Stripe webhook (`/api/stripe/webhook`), never from the return URL. Members can cancel/resume in Account, or open the Stripe billing portal.
 - **Backend** (`server/`): Express + tRPC on the Manus server, MySQL. `server/shop/products.mjs` is the single catalogue; `store.mjs` keeps provider-neutral entitlements (`source` = stripe / steam / grant), wallet + ledger, orders, subscriptions; `stripe.mjs` is the only Stripe-specific module, so a Steam adapter can be added beside it later.
-- **Cloud save**: settings, equipped skins, local high scores and setup follow the account (`game.save.*`).
+- **Cloud save**: settings, equipped skins, local high scores, setup and the flight journal follow the optional account (`game.save.*`). Guest journals remain on this device.
 - **Leaderboards**: Classic (`season-v1`) and Endless (`endless-v1`), all-time and weekly, with club badges. Posted runs earn feathers.
 - **Migrations**: `cd server && npm run db:migrate && npm run db:migrate:leaderboard` (finite step; never run at start-up).
 - **E2E payment check**: `cd server && node e2e-checkout.mjs skins_pack` (creates a throwaway user, pays with the test card in real Checkout, waits for the webhook, cleans up).
-- **Going live**: claim the Stripe sandbox, complete Stripe verification, then add live keys in Settings → Payment. Test with a real card at A$0.50+ before launch.
+- **Live settings**: use the project’s Stripe integration settings to maintain live keys. Never run the end-to-end payment check against live keys.
 
 ## Home screen (install as an app)
 
@@ -84,6 +95,7 @@ The game is free and fully playable without an account. Logging in with Manus (t
 | --- | --- |
 | `src/game/park.ts` | Pure park layout: bike loop, gravel paths, trees, furniture, nest and perches |
 | `src/game/config.ts` / `tuning.ts` | Flight, swoop, carol, crowd, scoring and camera tuning |
+| `src/game/activities.ts`, `src/game/progression.ts` | Swept hoop/supply collection, nest deliveries and persistent flight journal |
 | `src/game/rules.ts` | Pure scoring, combos, carol buff, eggs, timer and stars (unit tested) |
 | `src/game/magpies.ts` | Three plumage variants and the procedural low-poly magpie model |
 | `src/game/bird.ts` | Flight controller: flapping, boost, homing swoops, stamina, AI perching |
@@ -103,7 +115,7 @@ The game is free and fully playable without an account. Logging in with Manus (t
 - **Every visible string is an i18n key** in `src/i18n/en.json`. A test checks that every key used in code exists.
 - Keep `pnpm build` within budget (`scripts/check-size.mjs`) and `pnpm smoke` green.
 
-Online features (accounts, online leaderboards and multiplayer) are not part of this version. The game runs without a server.
+Core gameplay runs offline after installation. Shop, guest purchase restoration, optional account cloud saves and online leaderboards use the backend; multiplayer is not included.
 
 ## Credits
 
